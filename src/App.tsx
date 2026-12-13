@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { type MouseEvent, useEffect, useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { CheckoutDrawer } from './components/CheckoutDrawer';
 import { ProductCard } from './components/ProductCard';
+import { StaffDashboard } from './components/StaffDashboard';
 import { StickyCartBar } from './components/StickyCartBar';
 import { StoreHeader } from './components/StoreHeader';
 import { BAKERY_MENU_ITEMS, MENU_CATEGORIES } from './data/bakeryMenu';
@@ -52,13 +53,51 @@ function loadStoredCart(): StoredCartItem[] {
   }
 }
 
+function isStaffRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.replace(/\/+$/, '');
+  return path === '/staff' || window.location.hash === '#/staff';
+}
+
 export default function App() {
+  const [onStaffPage, setOnStaffPage] = useState<boolean>(isStaffRoute);
   const [storedCart, setStoredCart] =
     useState<StoredCartItem[]>(loadStoredCart);
   const [activeCategory, setActiveCategory] =
     useState<MenuCategory>('Special Cakes');
   const [searchQuery, setSearchQuery] = useState('');
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+
+  useEffect(() => {
+    const syncRoute = () => setOnStaffPage(isStaffRoute());
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
+  const navigateToStaff = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    try {
+      window.history.pushState({}, '', '/staff');
+    } catch {
+      window.location.hash = '#/staff';
+    }
+    setOnStaffPage(true);
+    window.scrollTo({ top: 0 });
+  };
+
+  const navigateToStore = () => {
+    try {
+      window.history.pushState({}, '', '/');
+    } catch {
+      window.location.hash = '';
+    }
+    setOnStaffPage(false);
+    window.scrollTo({ top: 0 });
+  };
 
   useEffect(() => {
     try {
@@ -238,6 +277,10 @@ export default function App() {
     setActiveCategory('All Menu');
     setSearchQuery('');
   };
+
+  if (onStaffPage) {
+    return <StaffDashboard onBackToStore={navigateToStore} />;
+  }
 
   return (
     <div className="min-h-screen bg-[#FFFDF9] text-[#3E2723]">
@@ -453,7 +496,17 @@ export default function App() {
               <p className="font-mono text-[#3E2723]">
                 UPI: {storeConfig.upiId}
               </p>
-              <p>100% Pure Veg · 20% Direct Savings vs Zomato · 0% App Markup</p>
+              <p>
+                100% Pure Veg · 20% Direct Savings vs Zomato · 0% App Markup
+                <span aria-hidden="true"> · </span>
+                <a
+                  href="/staff"
+                  onClick={navigateToStaff}
+                  className="text-[11px] text-[#9A847C] hover:text-[#6D544C] underline-offset-2 hover:underline transition-colors"
+                >
+                  Staff
+                </a>
+              </p>
             </div>
           </div>
         </footer>

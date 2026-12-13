@@ -36,6 +36,7 @@ import {
   generateShadowfaxTrackingId,
   getMaxQuantityForItem,
 } from '../utils/whatsapp';
+import { saveOrderToFirestore } from '../services/orders';
 import { BulkOrderNotice } from './BulkOrderNotice';
 import {
   ShadowfaxTrackingModal,
@@ -89,6 +90,7 @@ export function CheckoutDrawer({
   const [shadowfaxSession, setShadowfaxSession] =
     useState<ShadowfaxDispatchSession | null>(null);
   const bookingTimerRef = useRef<number | null>(null);
+  const savedOrderRefsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     return () => {
@@ -206,8 +208,26 @@ export function CheckoutDrawer({
     setShowErrors(true);
   };
 
+  const persistOrderOnce = (
+    refId: string,
+    shadowfaxTrackingId?: string | null
+  ) => {
+    if (savedOrderRefsRef.current.has(refId)) return;
+    savedOrderRefsRef.current.add(refId);
+    void saveOrderToFirestore({
+      orderId: refId,
+      entries,
+      form,
+      subtotal: totals.subtotal,
+      deliveryFee: totals.deliveryFee,
+      totalAmount: totals.grandTotal,
+      shadowfaxTrackingId: shadowfaxTrackingId ?? null,
+    });
+  };
+
   const handleValidWhatsAppClick = () => {
     setShowErrors(false);
+    persistOrderOnce(orderRef, null);
     setOrderDispatched({
       ref: orderRef,
       message: formattedMessage,
@@ -227,13 +247,15 @@ export function CheckoutDrawer({
     setShowErrors(false);
     setIsBookingShadowfax(true);
 
+    const trackingId = generateShadowfaxTrackingId();
+    persistOrderOnce(orderRef, trackingId);
+
     if (bookingTimerRef.current !== null) {
       window.clearTimeout(bookingTimerRef.current);
     }
 
     bookingTimerRef.current = window.setTimeout(() => {
       bookingTimerRef.current = null;
-      const trackingId = generateShadowfaxTrackingId();
       const messageWithTracking = formatWhatsAppOrderMessage(
         profile,
         entries,

@@ -12,7 +12,12 @@ import type {
   MenuItem,
   StoreConfig,
 } from './types/store';
-import { buildCartKey, calculateTotals, getCakePrice } from './utils/whatsapp';
+import {
+  buildCartKey,
+  calculateTotals,
+  getCakePrice,
+  getMaxQuantityForItem,
+} from './utils/whatsapp';
 
 export const storeConfig: StoreConfig = {
   name: "Kream's Bakery",
@@ -166,8 +171,16 @@ export default function App() {
       ? options?.cakeMessage?.trim() || undefined
       : undefined;
     const cartKey = buildCartKey(item.id, selectedWeight, cakeMessage);
+    const maxQty = getMaxQuantityForItem(item);
 
     setStoredCart((prev) => {
+      const currentItemTotal = prev
+        .filter((entry) => entry.itemId === item.id)
+        .reduce((sum, entry) => sum + entry.quantity, 0);
+      if (currentItemTotal >= maxQty) {
+        return prev;
+      }
+
       const existingIdx = prev.findIndex((entry) => entry.cartKey === cartKey);
       if (existingIdx >= 0) {
         return prev.map((entry, idx) =>
@@ -190,15 +203,31 @@ export default function App() {
   };
 
   const handleUpdateQuantity = (cartKey: string, delta: number) => {
-    setStoredCart((prev) =>
-      prev
+    setStoredCart((prev) => {
+      const target = prev.find((entry) => entry.cartKey === cartKey);
+      if (!target) return prev;
+
+      if (delta > 0) {
+        const item = itemLookup.get(target.itemId);
+        if (item) {
+          const maxQty = getMaxQuantityForItem(item);
+          const currentItemTotal = prev
+            .filter((entry) => entry.itemId === target.itemId)
+            .reduce((sum, entry) => sum + entry.quantity, 0);
+          if (currentItemTotal >= maxQty) {
+            return prev;
+          }
+        }
+      }
+
+      return prev
         .map((entry) =>
           entry.cartKey === cartKey
             ? { ...entry, quantity: entry.quantity + delta }
             : entry
         )
-        .filter((entry) => entry.quantity > 0)
-    );
+        .filter((entry) => entry.quantity > 0);
+    });
   };
 
   const handleClearCart = () => {
@@ -323,6 +352,8 @@ export default function App() {
                   totalItemQuantityInCart={
                     totalQuantityByItemId.get(item.id) ?? 0
                   }
+                  primaryWhatsApp={storeConfig.primaryWhatsApp}
+                  secondaryWhatsApp={storeConfig.secondaryWhatsApp}
                   onAdd={handleAddItem}
                   onUpdateQuantity={handleUpdateQuantity}
                 />

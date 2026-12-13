@@ -3,7 +3,19 @@ import type {
   CakeWeight,
   CartEntry,
   CheckoutFormState,
+  MenuItem,
 } from '../types/store';
+
+export const CAKE_MAX_QUANTITY = 2;
+export const STANDARD_ITEM_MAX_QUANTITY = 40;
+
+export function getMaxQuantityForItem(item: MenuItem): number {
+  const isCakeCategory =
+    item.isCustomizableCake ||
+    item.categories.includes('Special Cakes') ||
+    item.categories.includes('Cakes');
+  return isCakeCategory ? CAKE_MAX_QUANTITY : STANDARD_ITEM_MAX_QUANTITY;
+}
 
 export function formatINR(amount: number): string {
   return `₹${amount.toLocaleString('en-IN')}`;
@@ -28,11 +40,11 @@ export function buildCartKey(
   weight?: CakeWeight,
   cakeMessage?: string
 ): string {
-  const normalizedMsg = (cakeMessage ?? '').trim().toLowerCase();
-  if (!weight && !normalizedMsg) {
+  const trimmedMsg = (cakeMessage ?? '').trim();
+  if (!weight && !trimmedMsg) {
     return itemId;
   }
-  return `${itemId}__${weight ?? '500g'}__${normalizedMsg}`;
+  return `${itemId}__${weight ?? '500g'}__${trimmedMsg}`;
 }
 
 export function generateOrderRef(storeName: string): string {

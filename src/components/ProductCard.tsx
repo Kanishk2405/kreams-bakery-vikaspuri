@@ -1,12 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import type { CakeWeight, MenuItem } from '../types/store';
-import { buildCartKey, formatINR, getCakePrice } from '../utils/whatsapp';
+import {
+  buildCartKey,
+  formatINR,
+  getCakePrice,
+  getMaxQuantityForItem,
+} from '../utils/whatsapp';
+import { BulkOrderNotice } from './BulkOrderNotice';
 
 interface ProductCardProps {
   item: MenuItem;
   getQuantityByKey: (cartKey: string) => number;
   totalItemQuantityInCart: number;
+  primaryWhatsApp: string;
+  secondaryWhatsApp: string;
   onAdd: (
     item: MenuItem,
     options?: { selectedWeight?: CakeWeight; cakeMessage?: string }
@@ -58,6 +66,8 @@ export function ProductCard({
   item,
   getQuantityByKey,
   totalItemQuantityInCart,
+  primaryWhatsApp,
+  secondaryWhatsApp,
   onAdd,
   onUpdateQuantity,
 }: ProductCardProps) {
@@ -70,6 +80,8 @@ export function ProductCard({
   }, [item.image]);
 
   const isCake = Boolean(item.isCustomizableCake);
+  const maxQuantity = getMaxQuantityForItem(item);
+  const isAtMaxLimit = totalItemQuantityInCart >= maxQuantity;
   const activePrice = isCake
     ? getCakePrice(item.priceInr, selectedWeight)
     : item.priceInr;
@@ -80,20 +92,52 @@ export function ProductCard({
   const price500g = item.priceInr;
   const price1kg = getCakePrice(item.priceInr, '1kg');
 
+  const trimmedMessage = cakeMessage.trim();
   const currentCartKey = isCake
-    ? buildCartKey(item.id, selectedWeight, cakeMessage)
+    ? buildCartKey(item.id, selectedWeight, trimmedMessage)
     : buildCartKey(item.id);
   const currentQuantity = getQuantityByKey(currentCartKey);
 
+  const prevCartKeyRef = useRef(currentCartKey);
+  const prevQuantityRef = useRef(currentQuantity);
+  const prevTotalQtyRef = useRef(totalItemQuantityInCart);
+
+  useEffect(() => {
+    if (!isCake) return;
+
+    const sameEntryRemoved =
+      prevCartKeyRef.current === currentCartKey &&
+      prevQuantityRef.current > 0 &&
+      currentQuantity === 0;
+    const allEntriesForCakeRemoved =
+      prevTotalQtyRef.current > 0 && totalItemQuantityInCart === 0;
+
+    if (sameEntryRemoved || allEntriesForCakeRemoved) {
+      setCakeMessage('');
+    }
+
+    prevCartKeyRef.current = currentCartKey;
+    prevQuantityRef.current = currentQuantity;
+    prevTotalQtyRef.current = totalItemQuantityInCart;
+  }, [isCake, currentCartKey, currentQuantity, totalItemQuantityInCart]);
+
   const handleAddClick = () => {
+    if (isAtMaxLimit) return;
     if (isCake) {
       onAdd(item, {
         selectedWeight,
-        cakeMessage: cakeMessage.trim(),
+        cakeMessage: trimmedMessage,
       });
     } else {
       onAdd(item);
     }
+  };
+
+  const handleDecreaseClick = () => {
+    if (isCake && currentQuantity <= 1) {
+      setCakeMessage('');
+    }
+    onUpdateQuantity(currentCartKey, -1);
   };
 
   return (
@@ -205,6 +249,11 @@ export function ProductCard({
                 placeholder="Message on cake (e.g., Happy Birthday Aarav)"
                 className="w-full min-h-[40px] rounded-xl border border-[#EADFD4] bg-[#FFFDF9] px-3 py-2 text-xs text-[#3E2723] placeholder:text-[#9A847C] focus:border-[#D32F2F] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/15"
               />
+              {currentQuantity > 0 && trimmedMessage && (
+                <p className="mt-1.5 text-[11px] font-medium text-[#166534] leading-snug">
+                  🎂 Msg: &ldquo;{trimmedMessage}&rdquo;
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -234,12 +283,26 @@ export function ProductCard({
           {currentQuantity === 0 ? (
             <button
               type="button"
+              disabled={isAtMaxLimit}
               onClick={handleAddClick}
-              aria-label={`Add ${item.name} to cart`}
-              className="inline-flex min-h-[44px] min-w-[104px] items-center justify-center gap-1.5 rounded-xl bg-[#3E2723] px-4 py-2 text-sm font-medium text-[#FFFDF9] transition-colors duration-150 hover:bg-[#D32F2F] active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D32F2F] focus-visible:ring-offset-2"
+              aria-label={
+                isAtMaxLimit
+                  ? `Maximum limit of ${maxQuantity} reached for ${item.name}`
+                  : `Add ${item.name} to cart`
+              }
+              title={
+                isAtMaxLimit
+                  ? `Max limit of ${maxQuantity} reached`
+                  : undefined
+              }
+              className={`inline-flex min-h-[44px] min-w-[104px] items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D32F2F] focus-visible:ring-offset-2 ${
+                isAtMaxLimit
+                  ? 'bg-[#EADFD4] text-[#9A847C] cursor-not-allowed'
+                  : 'bg-[#3E2723] text-[#FFFDF9] hover:bg-[#D32F2F] active:scale-[0.98] cursor-pointer'
+              }`}
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>{isCake ? 'Add Cake' : 'Add'}</span>
+              <span>{isAtMaxLimit ? `Max ${maxQuantity}` : isCake ? 'Add Cake' : 'Add'}</span>
             </button>
           ) : (
             <div
@@ -249,7 +312,7 @@ export function ProductCard({
             >
               <button
                 type="button"
-                onClick={() => onUpdateQuantity(currentCartKey, -1)}
+                onClick={handleDecreaseClick}
                 aria-label={`Decrease quantity of ${item.name}`}
                 className="flex h-11 w-10 items-center justify-center rounded-l-xl hover:bg-[#B71C1C] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white"
               >
@@ -263,15 +326,39 @@ export function ProductCard({
               </span>
               <button
                 type="button"
+                disabled={isAtMaxLimit}
                 onClick={() => onUpdateQuantity(currentCartKey, 1)}
-                aria-label={`Increase quantity of ${item.name}`}
-                className="flex h-11 w-10 items-center justify-center rounded-r-xl hover:bg-[#B71C1C] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white"
+                aria-label={
+                  isAtMaxLimit
+                    ? `Maximum limit of ${maxQuantity} reached for ${item.name}`
+                    : `Increase quantity of ${item.name}`
+                }
+                title={
+                  isAtMaxLimit
+                    ? `Max limit of ${maxQuantity} reached`
+                    : undefined
+                }
+                className={`flex h-11 w-10 items-center justify-center rounded-r-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white ${
+                  isAtMaxLimit
+                    ? 'opacity-40 cursor-not-allowed'
+                    : 'hover:bg-[#B71C1C] cursor-pointer'
+                }`}
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           )}
         </div>
+
+        {/* Bulk & Party Order Notice when per-item max limit is reached */}
+        {isAtMaxLimit && (
+          <BulkOrderNotice
+            primaryWhatsApp={primaryWhatsApp}
+            secondaryWhatsApp={secondaryWhatsApp}
+            compact
+            highlighted
+          />
+        )}
       </div>
     </article>
   );

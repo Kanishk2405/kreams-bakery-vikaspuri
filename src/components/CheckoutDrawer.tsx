@@ -34,7 +34,9 @@ import {
   formatWhatsAppOrderMessage,
   generateOrderRef,
   generateShadowfaxTrackingId,
+  getMaxQuantityForItem,
 } from '../utils/whatsapp';
+import { BulkOrderNotice } from './BulkOrderNotice';
 import {
   ShadowfaxTrackingModal,
   type ShadowfaxDispatchSession,
@@ -125,6 +127,24 @@ export function CheckoutDrawer({
   const totals = useMemo(
     () => calculateTotals(entries, form.fulfillment),
     [entries, form.fulfillment]
+  );
+
+  const totalQtyByItemId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of entries) {
+      map.set(entry.item.id, (map.get(entry.item.id) ?? 0) + entry.quantity);
+    }
+    return map;
+  }, [entries]);
+
+  const hasItemAtMaxLimit = useMemo(
+    () =>
+      entries.some(
+        (entry) =>
+          (totalQtyByItemId.get(entry.item.id) ?? 0) >=
+          getMaxQuantityForItem(entry.item)
+      ),
+    [entries, totalQtyByItemId]
   );
 
   const formattedMessage = useMemo(
@@ -461,75 +481,99 @@ export function CheckoutDrawer({
                     </div>
 
                     <div className="mt-2.5 divide-y divide-[#EADFD4] rounded-2xl border border-[#EADFD4] bg-white">
-                      {entries.map((entry) => (
-                        <div
-                          key={entry.cartKey}
-                          className="flex items-start justify-between gap-3 px-4 py-3.5"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="text-sm font-semibold text-[#3E2723] leading-snug">
-                              {entry.item.name}
-                              {entry.selectedWeight && (
-                                <span className="ml-1.5 font-medium text-[#D32F2F]">
-                                  ({entry.selectedWeight})
-                                </span>
-                              )}
-                            </p>
-                            {entry.cakeMessage && entry.cakeMessage.trim() && (
-                              <p className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-[#EADFD4] bg-[#FFF5E8] px-2 py-0.5 text-xs font-medium text-[#3E2723] leading-snug">
-                                <span aria-hidden="true">🎂</span>
-                                <span>
-                                  Cake Message: &ldquo;{entry.cakeMessage.trim()}
-                                  &rdquo;
-                                </span>
-                              </p>
-                            )}
-                            <p className="mt-0.5 flex items-center gap-1.5 text-xs tabular-nums text-[#6D544C]">
-                              <span>{formatINR(entry.unitPriceInr)} each</span>
-                              <span className="line-through text-[#9A847C]">
-                                {formatINR(entry.unitZomatoPriceInr)}
-                              </span>
-                            </p>
-                          </div>
+                      {entries.map((entry) => {
+                        const maxQty = getMaxQuantityForItem(entry.item);
+                        const isAtMaxLimit =
+                          (totalQtyByItemId.get(entry.item.id) ?? 0) >= maxQty;
 
-                          <div className="flex items-center gap-3 shrink-0 pt-0.5">
-                            <div className="inline-flex items-center rounded-lg border border-[#EADFD4] bg-[#FFFDF9]">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateQuantity(entry.cartKey, -1)
-                                }
-                                aria-label={`Decrease quantity of ${entry.item.name}`}
-                                className="flex h-8 w-8 items-center justify-center text-[#3E2723] hover:bg-[#F7F1E8] rounded-l-lg transition-colors cursor-pointer"
-                              >
-                                <Minus
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                              </button>
-                              <span className="min-w-[24px] text-center text-xs font-semibold tabular-nums text-[#3E2723]">
-                                {entry.quantity}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateQuantity(entry.cartKey, 1)
-                                }
-                                aria-label={`Increase quantity of ${entry.item.name}`}
-                                className="flex h-8 w-8 items-center justify-center text-[#3E2723] hover:bg-[#F7F1E8] rounded-r-lg transition-colors cursor-pointer"
-                              >
-                                <Plus
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                              </button>
+                        return (
+                          <div
+                            key={entry.cartKey}
+                            className="flex items-start justify-between gap-3 px-4 py-3.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-[#3E2723] leading-snug">
+                                {entry.item.name}
+                                {entry.selectedWeight && (
+                                  <span className="ml-1.5 font-medium text-[#D32F2F]">
+                                    ({entry.selectedWeight})
+                                  </span>
+                                )}
+                              </p>
+                              {entry.cakeMessage && entry.cakeMessage.trim() && (
+                                <p className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-[#EADFD4] bg-[#FFF5E8] px-2 py-0.5 text-xs font-medium text-[#3E2723] leading-snug">
+                                  <span aria-hidden="true">🎂</span>
+                                  <span>
+                                    Msg: &ldquo;{entry.cakeMessage.trim()}&rdquo;
+                                  </span>
+                                </p>
+                              )}
+                              <p className="mt-0.5 flex items-center gap-1.5 text-xs tabular-nums text-[#6D544C]">
+                                <span>{formatINR(entry.unitPriceInr)} each</span>
+                                <span className="line-through text-[#9A847C]">
+                                  {formatINR(entry.unitZomatoPriceInr)}
+                                </span>
+                                {isAtMaxLimit && (
+                                  <span className="font-medium text-[#D32F2F]">
+                                    · Max {maxQty}
+                                  </span>
+                                )}
+                              </p>
                             </div>
-                            <span className="min-w-[54px] text-right text-sm font-semibold tabular-nums text-[#3E2723]">
-                              {formatINR(entry.unitPriceInr * entry.quantity)}
-                            </span>
+
+                            <div className="flex items-center gap-3 shrink-0 pt-0.5">
+                              <div className="inline-flex items-center rounded-lg border border-[#EADFD4] bg-[#FFFDF9]">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateQuantity(entry.cartKey, -1)
+                                  }
+                                  aria-label={`Decrease quantity of ${entry.item.name}`}
+                                  className="flex h-8 w-8 items-center justify-center text-[#3E2723] hover:bg-[#F7F1E8] rounded-l-lg transition-colors cursor-pointer"
+                                >
+                                  <Minus
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                                <span className="min-w-[24px] text-center text-xs font-semibold tabular-nums text-[#3E2723]">
+                                  {entry.quantity}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isAtMaxLimit}
+                                  onClick={() =>
+                                    onUpdateQuantity(entry.cartKey, 1)
+                                  }
+                                  aria-label={
+                                    isAtMaxLimit
+                                      ? `Maximum limit of ${maxQty} reached for ${entry.item.name}`
+                                      : `Increase quantity of ${entry.item.name}`
+                                  }
+                                  title={
+                                    isAtMaxLimit
+                                      ? `Max limit of ${maxQty} reached`
+                                      : undefined
+                                  }
+                                  className={`flex h-8 w-8 items-center justify-center rounded-r-lg transition-colors ${
+                                    isAtMaxLimit
+                                      ? 'text-[#B5A29A] opacity-50 cursor-not-allowed'
+                                      : 'text-[#3E2723] hover:bg-[#F7F1E8] cursor-pointer'
+                                  }`}
+                                >
+                                  <Plus
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </div>
+                              <span className="min-w-[54px] text-right text-sm font-semibold tabular-nums text-[#3E2723]">
+                                {formatINR(entry.unitPriceInr * entry.quantity)}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
 
                       {/* Bill Totals */}
                       <div className="space-y-1.5 bg-[#FFFDF9] px-4 py-3.5 text-xs">
@@ -572,6 +616,13 @@ export function CheckoutDrawer({
                         </div>
                       </div>
                     </div>
+
+                    {/* Bulk & Party Orders Owner Contact Notice */}
+                    <BulkOrderNotice
+                      primaryWhatsApp={profile.primaryWhatsApp}
+                      secondaryWhatsApp={profile.secondaryWhatsApp}
+                      highlighted={hasItemAtMaxLimit}
+                    />
                   </section>
 
                   {/* Section 2: Self-Pickup & Local Delivery Checkout */}

@@ -110,9 +110,7 @@ export function StoreHeader({ profile }: StoreHeaderProps) {
                 100% Pure Veg Bakery
               </p>
               <p>
-                Counter Self-Pickup
-                <span aria-hidden="true"> · </span>
-                Custom Birthday Cakes
+                Counter Self-Pickup • Fast Doorstep Delivery • Custom Cakes
               </p>
             </div>
           </div>
@@ -126,7 +124,10 @@ export function StoreHeader({ profile }: StoreHeaderProps) {
             <span className="font-semibold text-[#D32F2F]">
               Order Direct &amp; Save
             </span>
-            <span> — 0% App Markup • Skip the Counter Queue!</span>
+            <span>
+              {' '}
+              — 0% App Markup • Counter Pickup or Fast Doorstep Delivery!
+            </span>
           </p>
         </div>
       </div>

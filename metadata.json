@@ -1,0 +1,6 @@
+{
+  "name": "Harth Bakehouse — WhatsApp Ordering Storefront",
+  "description": "A mobile-first digital storefront and WhatsApp ordering web app for an artisanal bakery and specialty café with live cart, UPI QR checkout, and customizable business header.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

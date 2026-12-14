@@ -687,17 +687,25 @@ export function StaffDashboard({ onBackToStore }: StaffDashboardProps) {
                         )}
                       </div>
 
-                      <div className="text-right shrink-0">
+                      <div className="text-right shrink-0 space-y-1">
                         <p className="text-lg font-extrabold tabular-nums text-white">
                           {formatINR(order.totalAmount)}
                         </p>
-                        <p className="text-[11px] font-medium text-[#C8B6AD]">
-                          {order.paymentMethod === 'upi_qr'
-                            ? 'Prepaid (UPI QR)'
-                            : order.orderType === 'delivery'
-                              ? 'COD (UPI Delivery)'
-                              : 'UPI at Counter'}
-                        </p>
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                            order.paymentStatus === 'UPI_PAID'
+                              ? 'bg-[#166534]/40 border border-[#22C55E]/40 text-[#86EFAC]'
+                              : order.paymentStatus === 'UPI_PENDING'
+                                ? 'bg-[#B45309]/40 border border-[#F59E0B]/40 text-[#FDE68A]'
+                                : 'bg-white/10 text-[#D8C9BC]'
+                          }`}
+                        >
+                          {order.paymentStatus === 'UPI_PAID'
+                            ? 'UPI PAID ✅'
+                            : order.paymentStatus === 'UPI_PENDING'
+                              ? 'UPI QR · Verify'
+                              : 'Pay at Counter'}
+                        </span>
                       </div>
                     </div>
 

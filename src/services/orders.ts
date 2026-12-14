@@ -20,6 +20,10 @@ import type {
 } from '../types/store';
 
 export type OrderStatus = 'NEW' | 'PREPARING' | 'READY' | 'COMPLETED';
+export type FirestorePaymentStatus =
+  | 'UPI_PAID'
+  | 'UPI_PENDING'
+  | 'PAY_AT_COUNTER';
 
 export interface FirestoreOrderItem {
   id: string;
@@ -44,6 +48,9 @@ export interface FirestoreOrder {
   deliveryFee: number;
   totalAmount: number;
   paymentMethod: PaymentMethod;
+  paymentStatus: FirestorePaymentStatus;
+  paymentLabel: string;
+  upiPaidConfirmed: boolean;
   upiReference: string | null;
   orderNote: string | null;
   shadowfaxTrackingId: string | null;
@@ -86,6 +93,26 @@ export async function saveOrderToFirestore(
     cakeMessage: entry.cakeMessage?.trim() ? entry.cakeMessage.trim() : null,
   }));
 
+  const trimmedUtr =
+    form.paymentMethod === 'upi_qr' && form.upiReference.trim()
+      ? form.upiReference.trim()
+      : null;
+  const upiPaidConfirmed =
+    form.paymentMethod === 'upi_qr' &&
+    Boolean(form.upiPaidConfirmed || trimmedUtr);
+  const paymentStatus: FirestorePaymentStatus =
+    form.paymentMethod === 'upi_qr'
+      ? upiPaidConfirmed
+        ? 'UPI_PAID'
+        : 'UPI_PENDING'
+      : 'PAY_AT_COUNTER';
+  const paymentLabel =
+    paymentStatus === 'UPI_PAID'
+      ? 'Paytm / UPI QR — PAID'
+      : paymentStatus === 'UPI_PENDING'
+        ? 'Paytm / UPI QR — Pending Verification'
+        : 'Pay at Counter Pickup';
+
   try {
     const docRef = await addDoc(collection(db, ORDERS_COLLECTION), {
       orderId,
@@ -100,10 +127,10 @@ export async function saveOrderToFirestore(
       deliveryFee,
       totalAmount,
       paymentMethod: form.paymentMethod,
-      upiReference:
-        form.paymentMethod === 'upi_qr' && form.upiReference.trim()
-          ? form.upiReference.trim()
-          : null,
+      paymentStatus,
+      paymentLabel,
+      upiPaidConfirmed,
+      upiReference: trimmedUtr,
       orderNote: form.orderNote.trim() ? form.orderNote.trim() : null,
       shadowfaxTrackingId,
       createdAt: serverTimestamp(),
@@ -165,6 +192,36 @@ export function subscribeToOrders(
           })
         );
 
+        const parsedPaymentMethod: PaymentMethod =
+          data.paymentMethod === 'upi_qr' ? 'upi_qr' : 'upi_on_delivery';
+        const parsedUtr =
+          typeof data.upiReference === 'string' && data.upiReference.trim()
+            ? data.upiReference.trim()
+            : null;
+        const parsedUpiConfirmed = Boolean(
+          data.upiPaidConfirmed ||
+            data.paymentStatus === 'UPI_PAID' ||
+            (parsedPaymentMethod === 'upi_qr' && parsedUtr)
+        );
+        const parsedPaymentStatus: FirestorePaymentStatus =
+          data.paymentStatus === 'UPI_PAID' ||
+          data.paymentStatus === 'UPI_PENDING' ||
+          data.paymentStatus === 'PAY_AT_COUNTER'
+            ? data.paymentStatus
+            : parsedPaymentMethod === 'upi_qr'
+              ? parsedUpiConfirmed
+                ? 'UPI_PAID'
+                : 'UPI_PENDING'
+              : 'PAY_AT_COUNTER';
+        const parsedPaymentLabel =
+          typeof data.paymentLabel === 'string' && data.paymentLabel.trim()
+            ? data.paymentLabel
+            : parsedPaymentStatus === 'UPI_PAID'
+              ? 'Paytm / UPI QR — PAID'
+              : parsedPaymentStatus === 'UPI_PENDING'
+                ? 'Paytm / UPI QR — Pending Verification'
+                : 'Pay at Counter Pickup';
+
         return {
           docId: docSnap.id,
           orderId: String(data.orderId ?? docSnap.id.slice(0, 6).toUpperCase()),
@@ -178,10 +235,11 @@ export function subscribeToOrders(
           subtotal: Number(data.subtotal ?? data.totalAmount ?? 0),
           deliveryFee: Number(data.deliveryFee ?? 0),
           totalAmount: Number(data.totalAmount ?? 0),
-          paymentMethod:
-            data.paymentMethod === 'upi_qr' ? 'upi_qr' : 'upi_on_delivery',
-          upiReference:
-            typeof data.upiReference === 'string' ? data.upiReference : null,
+          paymentMethod: parsedPaymentMethod,
+          paymentStatus: parsedPaymentStatus,
+          paymentLabel: parsedPaymentLabel,
+          upiPaidConfirmed: parsedUpiConfirmed,
+          upiReference: parsedUtr,
           orderNote: typeof data.orderNote === 'string' ? data.orderNote : null,
           shadowfaxTrackingId:
             typeof data.shadowfaxTrackingId === 'string'

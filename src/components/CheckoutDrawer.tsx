@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   Loader2,
   MessageCircle,
@@ -19,7 +20,6 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { QRCodeSVG } from 'qrcode.react';
 import { PICKUP_TIME_SLOTS } from '../data/bakeryMenu';
 import type {
   BusinessProfile,
@@ -27,7 +27,6 @@ import type {
   CheckoutFormState,
 } from '../types/store';
 import {
-  buildUpiUri,
   buildWhatsAppUrl,
   calculateTotals,
   formatINR,
@@ -42,6 +41,8 @@ import {
   ShadowfaxTrackingModal,
   type ShadowfaxDispatchSession,
 } from './ShadowfaxTrackingModal';
+
+const PAYTM_UPI_QR_SRC = '/paytm-qr.png';
 
 interface CheckoutDrawerProps {
   isOpen: boolean;
@@ -58,7 +59,8 @@ const INITIAL_FORM: CheckoutFormState = {
   fulfillment: 'pickup',
   deliveryAddress: '',
   pickupTime: PICKUP_TIME_SLOTS[0],
-  paymentMethod: 'upi_on_delivery',
+  paymentMethod: 'upi_qr',
+  upiPaidConfirmed: false,
   upiReference: '',
   orderNote: '',
 };
@@ -164,11 +166,6 @@ export function CheckoutDrawer({
     [profile.secondaryWhatsApp, formattedMessage]
   );
 
-  const upiUri = useMemo(
-    () => buildUpiUri(profile, totals.grandTotal, orderRef),
-    [profile, totals.grandTotal, orderRef]
-  );
-
   const nameError =
     form.customerName.trim().length < 2 ? 'Enter your name for the order' : '';
   const addressError =
@@ -272,10 +269,14 @@ export function CheckoutDrawer({
         messageWithTracking
       );
       const pickupAddress = `${profile.name}, ${profile.address.replace(/,\s*New Delhi$/i, '')}`;
+      const hasUpiConfirmation =
+        form.upiPaidConfirmed || form.upiReference.trim().length > 0;
       const paymentStatus =
         form.paymentMethod === 'upi_qr'
-          ? 'Prepaid (UPI QR)'
-          : 'COD (UPI on Delivery)';
+          ? hasUpiConfirmation
+            ? 'Paytm / UPI Paid ✅'
+            : 'Paytm / UPI QR (Verify)'
+          : 'Pay at Counter Pickup';
 
       setIsBookingShadowfax(false);
       setShadowfaxSession({
@@ -704,6 +705,7 @@ export function CheckoutDrawer({
                           setForm((prev) => ({
                             ...prev,
                             fulfillment: 'delivery',
+                            paymentMethod: 'upi_qr',
                           }))
                         }
                         className={`flex min-h-[54px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
@@ -907,59 +909,25 @@ export function CheckoutDrawer({
                     </div>
                   </section>
 
-                  {/* Section 3: UPI Payment Selection */}
+                  {/* Section 3: Payment Option Selector */}
                   <section aria-label="Payment method" className="space-y-3">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6D544C]">
-                      UPI Payment Option
-                    </h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6D544C]">
+                        Payment Option
+                      </h3>
+                      <span className="text-[11px] font-medium text-[#166534]">
+                        {form.fulfillment === 'delivery'
+                          ? 'Prepaid Paytm / UPI QR'
+                          : 'UPI QR or Pay at Counter'}
+                      </span>
+                    </div>
 
                     <div
                       className="space-y-2.5"
                       role="radiogroup"
                       aria-label="Select payment method"
                     >
-                      {/* Option 1: Pay via UPI on Delivery / Pickup */}
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={form.paymentMethod === 'upi_on_delivery'}
-                        onClick={() =>
-                          setForm((prev) => ({
-                            ...prev,
-                            paymentMethod: 'upi_on_delivery',
-                          }))
-                        }
-                        className={`flex w-full items-start gap-3 rounded-2xl border p-4 text-left transition-colors cursor-pointer ${
-                          form.paymentMethod === 'upi_on_delivery'
-                            ? 'border-[#D32F2F] bg-white ring-1 ring-[#D32F2F]'
-                            : 'border-[#EADFD4] bg-white hover:border-[#3E2723]/30'
-                        }`}
-                      >
-                        <span
-                          className={`mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl shrink-0 ${
-                            form.paymentMethod === 'upi_on_delivery'
-                              ? 'bg-[#D32F2F]/10 text-[#D32F2F]'
-                              : 'bg-[#F7F1E8] text-[#6D544C]'
-                          }`}
-                        >
-                          <Wallet className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-semibold text-[#3E2723]">
-                            {form.fulfillment === 'pickup'
-                              ? 'Pay via UPI at Counter Pickup'
-                              : 'Pay via UPI on Delivery'}
-                          </p>
-                          <p className="mt-0.5 text-xs text-[#6D544C]">
-                            Pay {formatINR(totals.grandTotal)} via GPay, PhonePe, or Paytm when you{' '}
-                            {form.fulfillment === 'pickup'
-                              ? 'collect your order at D-Block Market.'
-                              : 'receive your order.'}
-                          </p>
-                        </div>
-                      </button>
-
-                      {/* Option 2: Scan Business UPI QR */}
+                      {/* Option 1 (Default): Pay via Paytm / UPI QR Now */}
                       <div
                         className={`rounded-2xl border bg-white transition-colors ${
                           form.paymentMethod === 'upi_qr'
@@ -990,72 +958,106 @@ export function CheckoutDrawer({
                           </span>
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-semibold text-[#3E2723]">
-                              Scan Business UPI QR
+                              Pay via Paytm / UPI QR Now
                             </p>
                             <p className="mt-0.5 text-xs text-[#6D544C]">
-                              Pay now via UPI so your custom cake or snacks are packed and ready to
-                              grab!
+                              Scan Kream&apos;s Bakery Paytm QR in Paytm, GPay,
+                              PhonePe, or any UPI app.
                             </p>
                           </div>
                         </button>
 
                         {form.paymentMethod === 'upi_qr' && (
-                          <div className="border-t border-[#EADFD4] px-4 py-4">
+                          <div className="border-t border-[#EADFD4] px-4 py-4 space-y-3.5">
                             <div className="flex flex-col items-center rounded-xl bg-[#FFFDF9] p-4 text-center">
-                              <div className="rounded-xl border border-[#EADFD4] bg-white p-3">
-                                <QRCodeSVG
-                                  value={upiUri}
-                                  size={148}
-                                  level="M"
-                                  fgColor="#3E2723"
-                                  bgColor="#FFFFFF"
-                                />
-                              </div>
+                              <img
+                                src={PAYTM_UPI_QR_SRC}
+                                alt="Kream's Bakery Paytm UPI QR Code"
+                                className="w-48 h-48 object-contain mx-auto rounded-xl border border-[#EADFD4] p-2 bg-white"
+                              />
 
-                              <p className="mt-3 text-sm font-semibold tabular-nums text-[#3E2723]">
-                                Pay {formatINR(totals.grandTotal)} to {profile.name}
+                              <p className="mt-3 text-base font-bold tabular-nums text-[#3E2723]">
+                                Pay {formatINR(totals.grandTotal)}
                               </p>
 
-                              <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-[#EADFD4] bg-white px-3 py-1.5">
-                                <span className="font-mono text-xs text-[#3E2723]">
-                                  {profile.upiId}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={handleCopyUpi}
-                                  className="inline-flex items-center gap-1 text-xs font-medium text-[#D32F2F] hover:text-[#B71C1C] cursor-pointer"
+                              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                                <div className="inline-flex items-center gap-2 rounded-lg border border-[#EADFD4] bg-white px-3 py-1.5">
+                                  <span className="font-mono text-xs text-[#3E2723]">
+                                    {profile.upiId}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={handleCopyUpi}
+                                    className="inline-flex items-center gap-1 text-xs font-medium text-[#D32F2F] hover:text-[#B71C1C] cursor-pointer"
+                                  >
+                                    {copiedUpi ? (
+                                      <>
+                                        <Check
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                        <span>Copied</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                        <span>Copy</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+
+                                <a
+                                  href={PAYTM_UPI_QR_SRC}
+                                  download="Kreams-Bakery-Paytm-UPI-QR.png"
+                                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[#EADFD4] bg-white px-3 py-1.5 text-xs font-semibold text-[#3E2723] hover:bg-[#F7F1E8] transition-colors"
                                 >
-                                  {copiedUpi ? (
-                                    <>
-                                      <Check
-                                        className="h-3.5 w-3.5"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Copied</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy
-                                        className="h-3.5 w-3.5"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Copy</span>
-                                    </>
-                                  )}
-                                </button>
+                                  <Download
+                                    className="h-3.5 w-3.5 text-[#D32F2F]"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Download / Save QR</span>
+                                </a>
                               </div>
                             </div>
 
-                            <div className="mt-3">
+                            {/* UPI Payment Completed Checkbox */}
+                            <label className="flex items-start gap-2.5 rounded-xl border border-[#EADFD4] bg-[#FFFDF9] px-3.5 py-2.5 text-xs font-medium text-[#3E2723] cursor-pointer select-none hover:border-[#166534]/40 transition-colors">
+                              <input
+                                type="checkbox"
+                                checked={form.upiPaidConfirmed}
+                                onChange={(e) =>
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    upiPaidConfirmed: e.target.checked,
+                                  }))
+                                }
+                                className="mt-0.5 h-4 w-4 rounded border-[#D8C9BC] text-[#16A34A] accent-[#16A34A] focus:ring-[#16A34A] cursor-pointer"
+                              />
+                              <span className="leading-snug">
+                                I have completed the UPI payment of{' '}
+                                <strong className="tabular-nums">
+                                  {formatINR(totals.grandTotal)}
+                                </strong>
+                              </span>
+                            </label>
+
+                            {/* Optional 12-digit UPI Ref / UTR Input */}
+                            <div>
                               <label
                                 htmlFor="checkout-utr"
                                 className="block text-xs font-medium text-[#6D544C]"
                               >
-                                UPI Transaction ID / UTR (optional)
+                                12-Digit UPI Ref / UTR (optional)
                               </label>
                               <input
                                 id="checkout-utr"
                                 type="text"
+                                inputMode="numeric"
+                                maxLength={24}
                                 placeholder="e.g., 434712985410"
                                 value={form.upiReference}
                                 onChange={(e) =>
@@ -1070,6 +1072,45 @@ export function CheckoutDrawer({
                           </div>
                         )}
                       </div>
+
+                      {/* Option 2: Pay at Counter Pickup (Only shown for Counter Self-Pickup) */}
+                      {form.fulfillment === 'pickup' && (
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={form.paymentMethod === 'upi_on_delivery'}
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              paymentMethod: 'upi_on_delivery',
+                            }))
+                          }
+                          className={`flex w-full items-start gap-3 rounded-2xl border p-4 text-left transition-colors cursor-pointer ${
+                            form.paymentMethod === 'upi_on_delivery'
+                              ? 'border-[#D32F2F] bg-white ring-1 ring-[#D32F2F]'
+                              : 'border-[#EADFD4] bg-white hover:border-[#3E2723]/30'
+                          }`}
+                        >
+                          <span
+                            className={`mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl shrink-0 ${
+                              form.paymentMethod === 'upi_on_delivery'
+                                ? 'bg-[#D32F2F]/10 text-[#D32F2F]'
+                                : 'bg-[#F7F1E8] text-[#6D544C]'
+                            }`}
+                          >
+                            <Wallet className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-[#3E2723]">
+                              Pay at Counter Pickup
+                            </p>
+                            <p className="mt-0.5 text-xs text-[#6D544C]">
+                              Pay {formatINR(totals.grandTotal)} via UPI or cash
+                              when collecting at D-Block Market counter.
+                            </p>
+                          </div>
+                        </button>
+                      )}
                     </div>
                   </section>
 

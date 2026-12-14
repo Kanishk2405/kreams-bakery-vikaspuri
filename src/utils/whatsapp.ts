@@ -147,12 +147,15 @@ export function formatWhatsAppOrderMessage(
           `📍 *Delivery Address:* ${form.deliveryAddress.trim()}`,
         ];
 
+  const hasUpiConfirmation =
+    form.upiPaidConfirmed || form.upiReference.trim().length > 0;
+
   const paymentLabel =
-    form.paymentMethod === 'upi_on_delivery'
-      ? form.fulfillment === 'pickup'
-        ? 'Pay via UPI at Counter Pickup'
-        : 'Pay via UPI on Delivery (COD)'
-      : `Prepaid via Business UPI QR (${profile.upiId})`;
+    form.paymentMethod === 'upi_qr'
+      ? hasUpiConfirmation
+        ? `Paytm / UPI QR — PAID ✅ (${profile.upiId})`
+        : `Paytm / UPI QR — Pending Verification (${profile.upiId})`
+      : 'Pay at Counter Pickup';
 
   const lines: string[] = [
     `🎂 *New Order — ${profile.name}*`,
@@ -199,7 +202,11 @@ export function formatWhatsAppOrderMessage(
   if (form.fulfillment === 'delivery') {
     const pickupPoint = `${profile.name}, ${profile.address.replace(/,\s*New Delhi$/i, '')}`;
     const paymentStatus =
-      form.paymentMethod === 'upi_qr' ? 'Prepaid (UPI QR)' : 'COD (UPI on Delivery)';
+      form.paymentMethod === 'upi_qr'
+        ? hasUpiConfirmation
+          ? 'Prepaid — Paytm/UPI Paid ✅'
+          : 'Prepaid — Paytm/UPI QR (Verify)'
+        : 'Pay at Counter Pickup';
 
     lines.push(``);
     lines.push(`━━━━━━━━━━━━━━━━━━━━`);

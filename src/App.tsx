@@ -28,7 +28,7 @@ export const storeConfig: StoreConfig = {
   isOpen: true,
   primaryWhatsApp: '919990990963',
   secondaryWhatsApp: '919811050434',
-  upiId: 'kreamsbakery@okicici',
+  upiId: 'paytmqr6yfze3@ptys',
   fssaiLicense: '13318006000476',
 };
 

@@ -78,6 +78,7 @@ export interface CheckoutFormState {
   deliveryAddress: string;
   pickupTime: string;
   paymentMethod: PaymentMethod;
+  upiPaidConfirmed: boolean;
   upiReference: string;
   orderNote: string;
 }

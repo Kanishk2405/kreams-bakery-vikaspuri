@@ -86,7 +86,8 @@ export function generateShadowfaxTrackingId(): string {
 
 export function calculateTotals(
   entries: CartEntry[],
-  fulfillment: CheckoutFormState['fulfillment'] = 'pickup'
+  fulfillment: CheckoutFormState['fulfillment'] = 'pickup',
+  couponDiscount = 0
 ) {
   const subtotal = entries.reduce(
     (sum, entry) => sum + entry.unitPriceInr * entry.quantity,
@@ -97,15 +98,20 @@ export function calculateTotals(
     0
   );
   const totalSavings = Math.max(0, zomatoSubtotal - subtotal);
+  const appliedCouponDiscount = Math.max(
+    0,
+    Math.min(Math.round(couponDiscount), subtotal)
+  );
   const totalItems = entries.reduce((sum, entry) => sum + entry.quantity, 0);
   const deliveryFee =
     fulfillment === 'delivery' && subtotal > 0 ? SHADOWFAX_DELIVERY_FEE : 0;
-  const grandTotal = subtotal + deliveryFee;
+  const grandTotal = Math.max(0, subtotal - appliedCouponDiscount) + deliveryFee;
 
   return {
     subtotal,
     zomatoSubtotal,
     totalSavings,
+    couponDiscount: appliedCouponDiscount,
     totalItems,
     deliveryFee,
     grandTotal,
@@ -117,16 +123,26 @@ export function formatWhatsAppOrderMessage(
   entries: CartEntry[],
   form: CheckoutFormState,
   orderRef: string,
-  shadowfaxTrackingId?: string
+  shadowfaxTrackingId?: string,
+  appliedCoupon?: { code: string; discountAmount: number } | null,
+  razorpayPaymentId?: string | null
 ): string {
-  const { subtotal, deliveryFee, grandTotal, totalSavings } = calculateTotals(
+  const {
+    subtotal,
+    couponDiscount,
+    deliveryFee,
+    grandTotal,
+    totalSavings,
+  } = calculateTotals(
     entries,
-    form.fulfillment
+    form.fulfillment,
+    appliedCoupon?.discountAmount ?? 0
   );
 
   const ICON_CAKE = '\uD83C\uDF82';
   const ICON_CHECK = '\u2705';
   const ICON_TRUCK = '\uD83D\uDE9A';
+  const ICON_CALENDAR = '\uD83D\uDDD3\uFE0F';
   const DIVIDER = '================================';
 
   const itemLines = entries.flatMap((entry) => {
@@ -143,25 +159,41 @@ export function formatWhatsAppOrderMessage(
     return [primaryLine];
   });
 
+  const isScheduledOrder = Boolean(
+    form.isScheduled && form.scheduledSlot.trim()
+  );
+
   const orderTypeLines =
     form.fulfillment === 'pickup'
       ? [
-          `*Order Type:* Counter Self-Pickup (Skip the Line)`,
-          `*Pickup Time:* ${form.pickupTime}`,
+          `*Order Type:* ${isScheduledOrder ? 'Scheduled Counter Self-Pickup' : 'Counter Self-Pickup (Skip the Line)'}`,
+          isScheduledOrder
+            ? `*Scheduled Pickup:* ${form.scheduledSlot.trim()}`
+            : `*Pickup Time:* ${form.pickupTime}`,
           `*Counter:* ${profile.address}`,
         ]
       : [
-          `${ICON_TRUCK} *Order Type:* Local Vikaspuri Delivery (Express Shadowfax Bike)`,
+          `${ICON_TRUCK} *Order Type:* ${isScheduledOrder ? 'Scheduled Vikaspuri Delivery (Shadowfax Bike)' : 'Local Vikaspuri Delivery (Express Shadowfax Bike)'}`,
+          ...(isScheduledOrder
+            ? [`*Scheduled Delivery:* ${form.scheduledSlot.trim()}`]
+            : []),
           `*Delivery Address:* ${form.deliveryAddress.trim()}`,
         ];
 
-  const cleanUtr = form.upiReference.replace(/\D/g, '').trim();
-  const hasUpiConfirmation =
-    form.upiPaidConfirmed || cleanUtr.length === 12;
+  const cleanRazorpayId = razorpayPaymentId?.trim() || '';
 
   const lines: string[] = [
     `${ICON_CAKE} *NEW ORDER - ${profile.name.toUpperCase()}*`,
     `*Order Ref:* #${orderRef}`,
+    ...(isScheduledOrder
+      ? [
+          ``,
+          DIVIDER,
+          `${ICON_CALENDAR} *SCHEDULED: ${form.scheduledSlot.trim().toUpperCase()}*`,
+          `*(ADVANCE ORDER - PREPARE FOR SCHEDULED TIME)*`,
+          DIVIDER,
+        ]
+      : []),
     ``,
     ...orderTypeLines,
     ``,
@@ -184,7 +216,12 @@ export function formatWhatsAppOrderMessage(
   }
 
   lines.push(``);
-  lines.push(`Subtotal: ${formatINR(subtotal)}`);
+  lines.push(`Item Total: ${formatINR(subtotal)}`);
+  if (appliedCoupon && couponDiscount > 0) {
+    lines.push(
+      `*Coupon Discount (${appliedCoupon.code}): -${formatINR(couponDiscount)}*`
+    );
+  }
   lines.push(
     form.fulfillment === 'delivery'
       ? `Express Shadowfax Delivery: ${formatINR(deliveryFee)}`
@@ -198,20 +235,20 @@ export function formatWhatsAppOrderMessage(
     );
   }
 
-  // Prominent, unmissable Payment & UTR Verification Block
+  // Prominent, unmissable Bank-Verified Payment Block
   lines.push(``);
   lines.push(DIVIDER);
-  if (form.paymentMethod === 'upi_qr') {
-    lines.push(
-      hasUpiConfirmation
-        ? `${ICON_CHECK} *PAYMENT STATUS: UPI PAID (VERIFY)*`
-        : `*PAYMENT STATUS: UPI QR (PENDING VERIFICATION)*`
-    );
-    if (cleanUtr) {
-      lines.push(`*UTR / REF NO: #${cleanUtr}*`);
-      lines.push(`*(STAFF: MATCH THIS 12-DIGIT UTR ON PAYTM)*`);
+  if (form.paymentMethod === 'RAZORPAY') {
+    if (cleanRazorpayId) {
+      lines.push(
+        `${ICON_CHECK} *AUTO-VERIFIED PAID ONLINE (Txn ID: ${cleanRazorpayId})*`
+      );
+      lines.push(`*(100% BANK-VERIFIED VIA RAZORPAY - NO MANUAL CHECK NEEDED)*`);
+    } else {
+      lines.push(
+        `*PAYMENT METHOD: ONLINE VIA RAZORPAY (AWAITING BANK CONFIRMATION)*`
+      );
     }
-    lines.push(`*UPI ID:* ${profile.upiId}`);
   } else {
     lines.push(`*PAYMENT STATUS: PAY AT COUNTER PICKUP*`);
   }
@@ -220,10 +257,10 @@ export function formatWhatsAppOrderMessage(
   if (form.fulfillment === 'delivery') {
     const pickupPoint = `${profile.name}, ${profile.address.replace(/,\s*New Delhi$/i, '')}`;
     const paymentStatus =
-      form.paymentMethod === 'upi_qr'
-        ? hasUpiConfirmation
-          ? 'Prepaid - UPI Paid (Verify UTR)'
-          : 'Prepaid - UPI QR (Verify)'
+      form.paymentMethod === 'RAZORPAY'
+        ? cleanRazorpayId
+          ? `AUTO-VERIFIED PAID ONLINE (Txn ID: ${cleanRazorpayId})`
+          : 'Prepaid Online via Razorpay'
         : 'Pay at Counter Pickup';
 
     lines.push(``);

@@ -6,6 +6,7 @@ import { StaffDashboard } from './components/StaffDashboard';
 import { StickyCartBar } from './components/StickyCartBar';
 import { StoreHeader } from './components/StoreHeader';
 import { BAKERY_MENU_ITEMS, MENU_CATEGORIES } from './data/bakeryMenu';
+import { CHECKOUT_ADDONS } from './data/checkoutAddons';
 import type {
   CakeWeight,
   CartEntry,
@@ -29,6 +30,7 @@ export const storeConfig: StoreConfig = {
   primaryWhatsApp: '919990990963',
   secondaryWhatsApp: '919811050434',
   upiId: 'paytmqr6yfze3@ptys',
+  razorpayKeyId: 'rzp_test_placeholder',
   fssaiLicense: '13318006000476',
 };
 
@@ -111,6 +113,9 @@ export default function App() {
     const map = new Map<string, MenuItem>();
     for (const item of BAKERY_MENU_ITEMS) {
       map.set(item.id, item);
+    }
+    for (const addon of CHECKOUT_ADDONS) {
+      map.set(addon.id, addon);
     }
     return map;
   }, []);
@@ -525,6 +530,7 @@ export default function App() {
         onClose={() => setIsCheckoutOpen(false)}
         profile={storeConfig}
         entries={cartEntries}
+        onAddItem={handleAddItem}
         onUpdateQuantity={handleUpdateQuantity}
         onClearCart={handleClearCart}
       />

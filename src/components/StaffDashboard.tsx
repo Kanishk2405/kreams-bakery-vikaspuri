@@ -5,6 +5,7 @@ import {
   Bell,
   BellRing,
   Bike,
+  CalendarClock,
   CheckCircle2,
   ChefHat,
   Clock,
@@ -623,24 +624,63 @@ export function StaffDashboard({ onBackToStore }: StaffDashboardProps) {
                     </div>
                   </div>
 
-                  {/* Extra-Large Bold Green UTR Verification Banner at Top of Card */}
-                  {order.upiReference && (
+                  {/* Prominent Purple/Blue SCHEDULED Advance Order Banner at Top of Card */}
+                  {order.isScheduled && order.scheduledSlot && (
+                    <div className="border-b-2 border-[#818CF8] bg-gradient-to-r from-[#4338CA] via-[#5B21B6] to-[#1D4ED8] px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <CalendarClock
+                            className="h-5 w-5 text-[#E0E7FF] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <p className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-white">
+                            SCHEDULED: {order.scheduledSlot}
+                          </p>
+                        </div>
+                        <span className="rounded-md bg-white px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[#3730A3] shrink-0">
+                          ADVANCE ORDER
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Bold Green AUTO-VERIFIED PAID ONLINE Banner at Top of Card */}
+                  {order.paymentStatus === 'BANK_VERIFIED_PAID' ? (
                     <div className="border-b-2 border-[#22C55E]/70 bg-[#14532D] px-4 py-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <CheckCircle2
-                            className="h-6 w-6 text-[#4ADE80] shrink-0"
+                            className="h-5 w-5 text-[#4ADE80] shrink-0"
                             aria-hidden="true"
                           />
-                          <p className="font-mono text-xl font-extrabold tracking-wide text-[#86EFAC] break-all">
-                            UTR: #{order.upiReference}
+                          <p className="text-sm sm:text-base font-extrabold tracking-wide text-[#86EFAC] break-all">
+                            ✅ AUTO-VERIFIED PAID ONLINE
+                            {order.razorpayPaymentId
+                              ? ` (Txn ID: ${order.razorpayPaymentId})`
+                              : ''}
                           </p>
                         </div>
                         <span className="rounded-md bg-[#22C55E] px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[#052E16] shrink-0">
-                          MATCH ON PAYTM
+                          BANK VERIFIED
                         </span>
                       </div>
                     </div>
+                  ) : (
+                    order.upiReference && (
+                      <div className="border-b-2 border-[#22C55E]/70 bg-[#14532D] px-4 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <CheckCircle2
+                              className="h-5 w-5 text-[#4ADE80] shrink-0"
+                              aria-hidden="true"
+                            />
+                            <p className="font-mono text-base font-extrabold tracking-wide text-[#86EFAC] break-all">
+                              UTR: #{order.upiReference}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )
                   )}
 
                   {/* Card Body */}
@@ -659,16 +699,19 @@ export function StaffDashboard({ onBackToStore }: StaffDashboardProps) {
                             {order.orderType === 'delivery' ? (
                               <>
                                 <Bike className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Vikaspuri Delivery</span>
+                                <span>
+                                  {order.isScheduled
+                                    ? 'Scheduled Vikaspuri Delivery'
+                                    : 'Vikaspuri Delivery'}
+                                </span>
                               </>
                             ) : (
                               <>
                                 <Store className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>
-                                  Self-Pickup
-                                  {order.pickupTime
-                                    ? ` · ${order.pickupTime}`
-                                    : ''}
+                                  {order.isScheduled
+                                    ? 'Scheduled Self-Pickup'
+                                    : `Self-Pickup${order.pickupTime ? ` · ${order.pickupTime}` : ''}`}
                                 </span>
                               </>
                             )}
@@ -713,18 +756,14 @@ export function StaffDashboard({ onBackToStore }: StaffDashboardProps) {
                         </p>
                         <span
                           className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                            order.paymentStatus === 'UPI_PAID'
-                              ? 'bg-[#166534]/40 border border-[#22C55E]/40 text-[#86EFAC]'
-                              : order.paymentStatus === 'UPI_PENDING'
-                                ? 'bg-[#B45309]/40 border border-[#F59E0B]/40 text-[#FDE68A]'
-                                : 'bg-white/10 text-[#D8C9BC]'
+                            order.paymentStatus === 'BANK_VERIFIED_PAID'
+                              ? 'bg-[#166534]/50 border border-[#22C55E]/50 text-[#86EFAC]'
+                              : 'bg-white/10 text-[#D8C9BC]'
                           }`}
                         >
-                          {order.paymentStatus === 'UPI_PAID'
-                            ? 'UPI PAID ✅'
-                            : order.paymentStatus === 'UPI_PENDING'
-                              ? 'UPI QR · Verify'
-                              : 'Pay at Counter'}
+                          {order.paymentStatus === 'BANK_VERIFIED_PAID'
+                            ? '✅ AUTO-VERIFIED PAID ONLINE'
+                            : 'Pay at Counter'}
                         </span>
                       </div>
                     </div>

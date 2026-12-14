@@ -2,15 +2,19 @@ import {
   addDoc,
   collection,
   doc,
+  getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   Timestamp,
   updateDoc,
+  where,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { normalizePhone10 } from '../data/couponsConfig';
 import type {
   CakeWeight,
   CartEntry,
@@ -21,8 +25,7 @@ import type {
 
 export type OrderStatus = 'NEW' | 'PREPARING' | 'READY' | 'COMPLETED';
 export type FirestorePaymentStatus =
-  | 'UPI_PAID'
-  | 'UPI_PENDING'
+  | 'BANK_VERIFIED_PAID'
   | 'PAY_AT_COUNTER';
 
 export interface FirestoreOrderItem {
@@ -42,15 +45,19 @@ export interface FirestoreOrder {
   customerPhone: string;
   orderType: FulfillmentMode;
   pickupTime: string | null;
+  isScheduled: boolean;
+  scheduledSlot: string | null;
   address: string | null;
   items: FirestoreOrderItem[];
   subtotal: number;
+  couponCode: string | null;
+  couponDiscount: number;
   deliveryFee: number;
   totalAmount: number;
   paymentMethod: PaymentMethod;
   paymentStatus: FirestorePaymentStatus;
   paymentLabel: string;
-  upiPaidConfirmed: boolean;
+  razorpayPaymentId: string | null;
   upiReference: string | null;
   orderNote: string | null;
   shadowfaxTrackingId: string | null;
@@ -63,8 +70,11 @@ export interface SaveOrderInput {
   entries: CartEntry[];
   form: CheckoutFormState;
   subtotal: number;
+  couponCode?: string | null;
+  couponDiscount?: number;
   deliveryFee: number;
   totalAmount: number;
+  razorpayPaymentId?: string | null;
   shadowfaxTrackingId?: string | null;
 }
 
@@ -78,8 +88,11 @@ export async function saveOrderToFirestore(
     entries,
     form,
     subtotal,
+    couponCode = null,
+    couponDiscount = 0,
     deliveryFee,
     totalAmount,
+    razorpayPaymentId = null,
     shadowfaxTrackingId = null,
   } = input;
 
@@ -93,25 +106,19 @@ export async function saveOrderToFirestore(
     cakeMessage: entry.cakeMessage?.trim() ? entry.cakeMessage.trim() : null,
   }));
 
-  const trimmedUtr =
-    form.paymentMethod === 'upi_qr' && form.upiReference.trim()
-      ? form.upiReference.trim()
-      : null;
-  const upiPaidConfirmed =
-    form.paymentMethod === 'upi_qr' &&
-    Boolean(form.upiPaidConfirmed || trimmedUtr);
-  const paymentStatus: FirestorePaymentStatus =
-    form.paymentMethod === 'upi_qr'
-      ? upiPaidConfirmed
-        ? 'UPI_PAID'
-        : 'UPI_PENDING'
-      : 'PAY_AT_COUNTER';
-  const paymentLabel =
-    paymentStatus === 'UPI_PAID'
-      ? 'Paytm / UPI QR — PAID'
-      : paymentStatus === 'UPI_PENDING'
-        ? 'Paytm / UPI QR — Pending Verification'
-        : 'Pay at Counter Pickup';
+  const cleanRazorpayId = razorpayPaymentId?.trim() || null;
+  const isRazorpayPaid = Boolean(
+    form.paymentMethod === 'RAZORPAY' && cleanRazorpayId
+  );
+  const paymentMethod: PaymentMethod = isRazorpayPaid
+    ? 'RAZORPAY'
+    : 'PAY_AT_COUNTER';
+  const paymentStatus: FirestorePaymentStatus = isRazorpayPaid
+    ? 'BANK_VERIFIED_PAID'
+    : 'PAY_AT_COUNTER';
+  const paymentLabel = isRazorpayPaid
+    ? `AUTO-VERIFIED PAID ONLINE (Txn ID: ${cleanRazorpayId})`
+    : 'Pay at Counter Pickup';
 
   try {
     const docRef = await addDoc(collection(db, ORDERS_COLLECTION), {
@@ -119,18 +126,27 @@ export async function saveOrderToFirestore(
       customerName: form.customerName.trim(),
       customerPhone: form.customerPhone.trim(),
       orderType: form.fulfillment,
-      pickupTime: form.fulfillment === 'pickup' ? form.pickupTime : null,
+      pickupTime:
+        form.fulfillment === 'pickup' && !form.isScheduled
+          ? form.pickupTime
+          : null,
+      isScheduled: Boolean(form.isScheduled),
+      scheduledSlot:
+        form.isScheduled && form.scheduledSlot.trim()
+          ? form.scheduledSlot.trim()
+          : null,
       address:
         form.fulfillment === 'delivery' ? form.deliveryAddress.trim() : null,
       items,
       subtotal,
+      couponCode: couponCode ?? null,
+      couponDiscount: couponDiscount ?? 0,
       deliveryFee,
       totalAmount,
-      paymentMethod: form.paymentMethod,
+      paymentMethod,
       paymentStatus,
       paymentLabel,
-      upiPaidConfirmed,
-      upiReference: trimmedUtr,
+      razorpayPaymentId: cleanRazorpayId,
       orderNote: form.orderNote.trim() ? form.orderNote.trim() : null,
       shadowfaxTrackingId,
       createdAt: serverTimestamp(),
@@ -140,6 +156,55 @@ export async function saveOrderToFirestore(
   } catch (error) {
     console.error('Failed to save order to Firestore:', error);
     return null;
+  }
+}
+
+/**
+ * Checks Firestore 'orders' collection to verify whether a customer's phone
+ * number already has any previous order (used for NEWUSER15 anti-abuse).
+ */
+export async function hasPreviousOrderForPhone(
+  rawPhone: string
+): Promise<boolean> {
+  const trimmed = rawPhone.trim();
+  const phone10 = normalizePhone10(trimmed);
+  if (!phone10) return false;
+
+  const variants = Array.from(
+    new Set(
+      [
+        trimmed,
+        phone10,
+        `+91${phone10}`,
+        `+91 ${phone10}`,
+        `91${phone10}`,
+        `0${phone10}`,
+      ].filter(Boolean)
+    )
+  );
+
+  try {
+    const multiQuery = query(
+      collection(db, ORDERS_COLLECTION),
+      where('customerPhone', 'in', variants),
+      limit(1)
+    );
+    const snap = await getDocs(multiQuery);
+    return !snap.empty;
+  } catch {
+    // Fallback to exact equality check if 'in' query is restricted
+    try {
+      const exactQuery = query(
+        collection(db, ORDERS_COLLECTION),
+        where('customerPhone', '==', phone10),
+        limit(1)
+      );
+      const snap = await getDocs(exactQuery);
+      return !snap.empty;
+    } catch (error) {
+      console.error('Failed to verify phone order history:', error);
+      return false;
+    }
   }
 }
 
@@ -192,35 +257,31 @@ export function subscribeToOrders(
           })
         );
 
-        const parsedPaymentMethod: PaymentMethod =
-          data.paymentMethod === 'upi_qr' ? 'upi_qr' : 'upi_on_delivery';
+        const parsedRazorpayId =
+          typeof data.razorpayPaymentId === 'string' &&
+          data.razorpayPaymentId.trim()
+            ? data.razorpayPaymentId.trim()
+            : null;
         const parsedUtr =
           typeof data.upiReference === 'string' && data.upiReference.trim()
             ? data.upiReference.trim()
             : null;
-        const parsedUpiConfirmed = Boolean(
-          data.upiPaidConfirmed ||
-            data.paymentStatus === 'UPI_PAID' ||
-            (parsedPaymentMethod === 'upi_qr' && parsedUtr)
-        );
-        const parsedPaymentStatus: FirestorePaymentStatus =
-          data.paymentStatus === 'UPI_PAID' ||
-          data.paymentStatus === 'UPI_PENDING' ||
-          data.paymentStatus === 'PAY_AT_COUNTER'
-            ? data.paymentStatus
-            : parsedPaymentMethod === 'upi_qr'
-              ? parsedUpiConfirmed
-                ? 'UPI_PAID'
-                : 'UPI_PENDING'
-              : 'PAY_AT_COUNTER';
+        const isBankVerified =
+          data.paymentStatus === 'BANK_VERIFIED_PAID' ||
+          data.paymentMethod === 'RAZORPAY' ||
+          Boolean(parsedRazorpayId);
+        const parsedPaymentMethod: PaymentMethod = isBankVerified
+          ? 'RAZORPAY'
+          : 'PAY_AT_COUNTER';
+        const parsedPaymentStatus: FirestorePaymentStatus = isBankVerified
+          ? 'BANK_VERIFIED_PAID'
+          : 'PAY_AT_COUNTER';
         const parsedPaymentLabel =
           typeof data.paymentLabel === 'string' && data.paymentLabel.trim()
             ? data.paymentLabel
-            : parsedPaymentStatus === 'UPI_PAID'
-              ? 'Paytm / UPI QR — PAID'
-              : parsedPaymentStatus === 'UPI_PENDING'
-                ? 'Paytm / UPI QR — Pending Verification'
-                : 'Pay at Counter Pickup';
+            : isBankVerified
+              ? `AUTO-VERIFIED PAID ONLINE${parsedRazorpayId ? ` (Txn ID: ${parsedRazorpayId})` : ''}`
+              : 'Pay at Counter Pickup';
 
         return {
           docId: docSnap.id,
@@ -230,15 +291,25 @@ export function subscribeToOrders(
           orderType: data.orderType === 'delivery' ? 'delivery' : 'pickup',
           pickupTime:
             typeof data.pickupTime === 'string' ? data.pickupTime : null,
+          isScheduled: Boolean(data.isScheduled),
+          scheduledSlot:
+            typeof data.scheduledSlot === 'string' && data.scheduledSlot.trim()
+              ? data.scheduledSlot.trim()
+              : null,
           address: typeof data.address === 'string' ? data.address : null,
           items,
           subtotal: Number(data.subtotal ?? data.totalAmount ?? 0),
+          couponCode:
+            typeof data.couponCode === 'string' && data.couponCode.trim()
+              ? data.couponCode.trim()
+              : null,
+          couponDiscount: Number(data.couponDiscount ?? 0),
           deliveryFee: Number(data.deliveryFee ?? 0),
           totalAmount: Number(data.totalAmount ?? 0),
           paymentMethod: parsedPaymentMethod,
           paymentStatus: parsedPaymentStatus,
           paymentLabel: parsedPaymentLabel,
-          upiPaidConfirmed: parsedUpiConfirmed,
+          razorpayPaymentId: parsedRazorpayId,
           upiReference: parsedUtr,
           orderNote: typeof data.orderNote === 'string' ? data.orderNote : null,
           shadowfaxTrackingId:

@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Bike,
   Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Copy,
-  Download,
+  CreditCard,
   ExternalLink,
   Loader2,
   Lock,
   MessageCircle,
   Minus,
   Plus,
-  QrCode,
+  ShieldCheck,
   ShoppingBag,
   Store,
   Trash2,
@@ -26,6 +27,7 @@ import type {
   BusinessProfile,
   CartEntry,
   CheckoutFormState,
+  MenuItem,
 } from '../types/store';
 import {
   buildWhatsAppUrl,
@@ -36,62 +38,110 @@ import {
   generateShadowfaxTrackingId,
   getMaxQuantityForItem,
 } from '../utils/whatsapp';
-import { saveOrderToFirestore } from '../services/orders';
+import {
+  hasPreviousOrderForPhone,
+  saveOrderToFirestore,
+} from '../services/orders';
+import {
+  calculateCouponDiscount,
+  checkCouponCartEligibility,
+  findCouponByCode,
+  hasLocalPreviousOrder,
+  normalizePhone10,
+  recordLocalPhoneOrder,
+  type AppliedCoupon,
+} from '../data/couponsConfig';
+import { getDefaultScheduleSelection } from '../utils/scheduling';
+import {
+  createRazorpayInstance,
+  loadRazorpayCheckoutScript,
+  verifyRazorpayPaymentOnServer,
+} from '../utils/razorpay';
 import { BulkOrderNotice } from './BulkOrderNotice';
+import { CheckoutAddOnsCarousel } from './CheckoutAddOnsCarousel';
+import { CheckoutCouponSection } from './CheckoutCouponSection';
+import { CheckoutScheduleSelector } from './CheckoutScheduleSelector';
 import {
   ShadowfaxTrackingModal,
   type ShadowfaxDispatchSession,
 } from './ShadowfaxTrackingModal';
 
-const PAYTM_UPI_QR_SRC = '/paytm-qr.png';
+const ONLINE_PAYMENT_BADGES = [
+  'UPI',
+  'GPay',
+  'PhonePe',
+  'Paytm',
+  'Cards',
+  'NetBanking',
+  'Wallets',
+] as const;
 
 interface CheckoutDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   profile: BusinessProfile;
   entries: CartEntry[];
+  onAddItem: (item: MenuItem) => void;
   onUpdateQuantity: (cartKey: string, delta: number) => void;
   onClearCart: () => void;
 }
 
-const INITIAL_FORM: CheckoutFormState = {
-  customerName: '',
-  customerPhone: '',
-  fulfillment: 'pickup',
-  deliveryAddress: '',
-  pickupTime: PICKUP_TIME_SLOTS[0],
-  paymentMethod: 'upi_qr',
-  upiPaidConfirmed: false,
-  upiReference: '',
-  orderNote: '',
-};
+function createInitialForm(): CheckoutFormState {
+  const defaultSchedule = getDefaultScheduleSelection();
+  return {
+    customerName: '',
+    customerPhone: '',
+    fulfillment: 'pickup',
+    isScheduled: false,
+    scheduledDate: defaultSchedule.isoDate,
+    scheduledTimeMinutes: defaultSchedule.minutes,
+    scheduledSlot: defaultSchedule.slotLabel,
+    deliveryAddress: '',
+    pickupTime: PICKUP_TIME_SLOTS[0],
+    paymentMethod: 'RAZORPAY',
+    orderNote: '',
+  };
+}
 
 export function CheckoutDrawer({
   isOpen,
   onClose,
   profile,
   entries,
+  onAddItem,
   onUpdateQuantity,
   onClearCart,
 }: CheckoutDrawerProps) {
-  const [form, setForm] = useState<CheckoutFormState>(INITIAL_FORM);
+  const [form, setForm] = useState<CheckoutFormState>(createInitialForm);
   const [orderRef, setOrderRef] = useState<string>(() =>
     generateOrderRef(profile.name)
   );
   const [showErrors, setShowErrors] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
-  const [copiedUpi, setCopiedUpi] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
+  const [isOpeningRazorpay, setIsOpeningRazorpay] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
   const [orderDispatched, setOrderDispatched] = useState<{
     ref: string;
     message: string;
     url: string;
     secondaryUrl: string;
     total: number;
+    razorpayPaymentId?: string | null;
   } | null>(null);
   const [isBookingShadowfax, setIsBookingShadowfax] = useState(false);
   const [shadowfaxSession, setShadowfaxSession] =
     useState<ShadowfaxDispatchSession | null>(null);
+  const [appliedCouponCode, setAppliedCouponCode] = useState<string | null>(
+    null
+  );
+  const [verifiedNewUserPhone, setVerifiedNewUserPhone] = useState<
+    string | null
+  >(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [needsPhoneFocus, setNeedsPhoneFocus] = useState(false);
+  const [isVerifyingCoupon, setIsVerifyingCoupon] = useState(false);
+  const phoneInputRef = useRef<HTMLInputElement | null>(null);
   const bookingTimerRef = useRef<number | null>(null);
   const savedOrderRefsRef = useRef<Set<string>>(new Set());
 
@@ -129,9 +179,71 @@ export function CheckoutDrawer({
     };
   }, [isOpen, onClose, profile.name, shadowfaxSession, isBookingShadowfax]);
 
+  const rawSubtotal = useMemo(
+    () =>
+      entries.reduce(
+        (sum, entry) => sum + entry.unitPriceInr * entry.quantity,
+        0
+      ),
+    [entries]
+  );
+
+  const appliedCoupon: AppliedCoupon | null = useMemo(() => {
+    if (!appliedCouponCode) return null;
+    const rule = findCouponByCode(appliedCouponCode);
+    if (!rule) return null;
+    const eligibility = checkCouponCartEligibility(rule, entries, rawSubtotal);
+    if (!eligibility.eligible) return null;
+    const discountAmount = calculateCouponDiscount(rule, rawSubtotal);
+    if (discountAmount <= 0) return null;
+    return {
+      code: rule.code,
+      discountAmount,
+      description: rule.description,
+    };
+  }, [appliedCouponCode, entries, rawSubtotal]);
+
+  // Automatically remove active coupon if cart changes break its rules
+  useEffect(() => {
+    if (!appliedCouponCode) return;
+    const rule = findCouponByCode(appliedCouponCode);
+    if (!rule) {
+      setAppliedCouponCode(null);
+      return;
+    }
+    const eligibility = checkCouponCartEligibility(rule, entries, rawSubtotal);
+    if (!eligibility.eligible) {
+      setAppliedCouponCode(null);
+      setVerifiedNewUserPhone(null);
+      setNeedsPhoneFocus(false);
+      setCouponError(
+        `${rule.code} removed: ${eligibility.reason ?? 'Cart no longer qualifies.'}`
+      );
+    }
+  }, [appliedCouponCode, entries, rawSubtotal]);
+
+  // Anti-abuse: if NEWUSER15 is active and customer edits their phone number, require re-verification
+  useEffect(() => {
+    if (appliedCouponCode !== 'NEWUSER15' || !verifiedNewUserPhone) return;
+    const currentPhone10 = normalizePhone10(form.customerPhone);
+    if (currentPhone10 !== verifiedNewUserPhone) {
+      setAppliedCouponCode(null);
+      setVerifiedNewUserPhone(null);
+      setNeedsPhoneFocus(false);
+      setCouponError(
+        'Mobile number changed — please tap Apply on NEWUSER15 again to verify.'
+      );
+    }
+  }, [appliedCouponCode, verifiedNewUserPhone, form.customerPhone]);
+
   const totals = useMemo(
-    () => calculateTotals(entries, form.fulfillment),
-    [entries, form.fulfillment]
+    () =>
+      calculateTotals(
+        entries,
+        form.fulfillment,
+        appliedCoupon?.discountAmount ?? 0
+      ),
+    [entries, form.fulfillment, appliedCoupon?.discountAmount]
   );
 
   const totalQtyByItemId = useMemo(() => {
@@ -153,8 +265,16 @@ export function CheckoutDrawer({
   );
 
   const formattedMessage = useMemo(
-    () => formatWhatsAppOrderMessage(profile, entries, form, orderRef),
-    [profile, entries, form, orderRef]
+    () =>
+      formatWhatsAppOrderMessage(
+        profile,
+        entries,
+        form,
+        orderRef,
+        undefined,
+        appliedCoupon
+      ),
+    [profile, entries, form, orderRef, appliedCoupon]
   );
 
   const whatsappUrl = useMemo(
@@ -167,18 +287,7 @@ export function CheckoutDrawer({
     [profile.secondaryWhatsApp, formattedMessage]
   );
 
-  const utrDigits = form.upiReference.replace(/\D/g, '');
-  const isUtrValid = utrDigits.length === 12;
-  const isUpiQrSelected = form.paymentMethod === 'upi_qr';
-  const isUpiPaymentComplete =
-    !isUpiQrSelected || (isUtrValid && form.upiPaidConfirmed);
-  const isPaymentLocked = isUpiQrSelected && !isUpiPaymentComplete;
-
-  const lockedButtonLabel = !isUtrValid && !form.upiPaidConfirmed
-    ? 'Complete UPI Payment & Enter 12-Digit UTR to Order'
-    : !isUtrValid
-      ? `Enter 12-Digit UTR (${utrDigits.length}/12) to Order`
-      : 'Tick UPI Payment Confirmation to Order';
+  const isOnlineRazorpay = form.paymentMethod === 'RAZORPAY';
 
   const nameError =
     form.customerName.trim().length < 2 ? 'Enter your name for the order' : '';
@@ -191,23 +300,17 @@ export function CheckoutDrawer({
     form.customerPhone.replace(/\D/g, '').length < 10
       ? 'Enter a 10-digit phone number for the Shadowfax rider'
       : '';
+  const scheduleError =
+    form.isScheduled && !form.scheduledSlot.trim()
+      ? 'Please select a valid upcoming date and time slot (10:30 AM – 11:00 PM)'
+      : '';
 
   const isFormValid =
     entries.length > 0 &&
     !nameError &&
     !addressError &&
     !phoneError &&
-    isUpiPaymentComplete;
-
-  const handleCopyUpi = async () => {
-    try {
-      await navigator.clipboard.writeText(profile.upiId);
-      setCopiedUpi(true);
-      setTimeout(() => setCopiedUpi(false), 2000);
-    } catch {
-      // Clipboard blocked in restricted context
-    }
-  };
+    !scheduleError;
 
   const handleCopyMessage = async (text: string) => {
     try {
@@ -223,47 +326,144 @@ export function CheckoutDrawer({
     setShowErrors(true);
   };
 
+  const handleFocusPhoneField = () => {
+    const el = phoneInputRef.current;
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    window.setTimeout(() => {
+      el.focus();
+    }, 180);
+  };
+
+  const handleApplyCoupon = async (rawCode: string): Promise<boolean> => {
+    const trimmed = rawCode.trim().toUpperCase();
+    setCouponError(null);
+    setNeedsPhoneFocus(false);
+
+    if (!trimmed) {
+      setCouponError('Please enter a promo code.');
+      return false;
+    }
+
+    const rule = findCouponByCode(trimmed);
+    if (!rule) {
+      setCouponError(
+        `Promo code "${trimmed}" is invalid. View available coupons below.`
+      );
+      return false;
+    }
+
+    // Check first-time user phone requirement for NEWUSER15 first
+    if (rule.newUserOnly) {
+      const phone10 = normalizePhone10(form.customerPhone);
+      if (!phone10) {
+        setNeedsPhoneFocus(true);
+        setCouponError(
+          'Enter your 10-digit mobile number above first to unlock New User offer'
+        );
+        return false;
+      }
+
+      const cartCheck = checkCouponCartEligibility(rule, entries, rawSubtotal);
+      if (!cartCheck.eligible) {
+        setCouponError(cartCheck.reason ?? 'Order does not qualify for this coupon.');
+        return false;
+      }
+
+      // Instant localStorage anti-abuse check
+      if (hasLocalPreviousOrder(phone10)) {
+        setCouponError(
+          'This coupon is valid only for first-time customers. Try KREAMS10 instead!'
+        );
+        return false;
+      }
+
+      // Verify against Firestore 'orders' collection
+      setIsVerifyingCoupon(true);
+      try {
+        const hasOrderedBefore = await hasPreviousOrderForPhone(
+          form.customerPhone
+        );
+        if (hasOrderedBefore) {
+          recordLocalPhoneOrder(form.customerPhone);
+          setCouponError(
+            'This coupon is valid only for first-time customers. Try KREAMS10 instead!'
+          );
+          return false;
+        }
+      } finally {
+        setIsVerifyingCoupon(false);
+      }
+
+      // Strictly replace any existing active coupon (never stack)
+      setVerifiedNewUserPhone(phone10);
+      setAppliedCouponCode(rule.code);
+      return true;
+    }
+
+    const cartCheck = checkCouponCartEligibility(rule, entries, rawSubtotal);
+    if (!cartCheck.eligible) {
+      setCouponError(
+        cartCheck.reason ?? 'Order does not qualify for this coupon.'
+      );
+      return false;
+    }
+
+    // Strictly replace any existing active coupon (never stack)
+    setVerifiedNewUserPhone(null);
+    setAppliedCouponCode(rule.code);
+    return true;
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCouponCode(null);
+    setVerifiedNewUserPhone(null);
+    setCouponError(null);
+    setNeedsPhoneFocus(false);
+  };
+
   const persistOrderOnce = (
     refId: string,
-    shadowfaxTrackingId?: string | null
+    shadowfaxTrackingId?: string | null,
+    razorpayPaymentId?: string | null
   ) => {
     if (savedOrderRefsRef.current.has(refId)) return;
     savedOrderRefsRef.current.add(refId);
+    recordLocalPhoneOrder(form.customerPhone);
     void saveOrderToFirestore({
       orderId: refId,
       entries,
       form,
       subtotal: totals.subtotal,
+      couponCode: appliedCoupon?.code ?? null,
+      couponDiscount: totals.couponDiscount,
       deliveryFee: totals.deliveryFee,
       totalAmount: totals.grandTotal,
+      razorpayPaymentId: razorpayPaymentId ?? null,
       shadowfaxTrackingId: shadowfaxTrackingId ?? null,
     });
   };
 
-  const handleValidWhatsAppClick = () => {
+  const handleCounterPickupWhatsAppClick = () => {
     setShowErrors(false);
-    persistOrderOnce(orderRef, null);
+    setPaymentError(null);
+    persistOrderOnce(orderRef, null, null);
     setOrderDispatched({
       ref: orderRef,
       message: formattedMessage,
       url: whatsappUrl,
       secondaryUrl: secondaryWhatsappUrl,
       total: totals.grandTotal,
+      razorpayPaymentId: null,
     });
   };
 
-  const handlePlaceDeliveryOrder = () => {
-    if (!isFormValid) {
-      setShowErrors(true);
-      return;
-    }
-    if (isBookingShadowfax) return;
-
+  const finalizeVerifiedDeliveryOrder = (razorpayPaymentId: string) => {
     setShowErrors(false);
     setIsBookingShadowfax(true);
 
     const trackingId = generateShadowfaxTrackingId();
-    persistOrderOnce(orderRef, trackingId);
+    persistOrderOnce(orderRef, trackingId, razorpayPaymentId);
 
     if (bookingTimerRef.current !== null) {
       window.clearTimeout(bookingTimerRef.current);
@@ -276,7 +476,9 @@ export function CheckoutDrawer({
         entries,
         form,
         orderRef,
-        trackingId
+        trackingId,
+        appliedCoupon,
+        razorpayPaymentId
       );
       const urlWithTracking = buildWhatsAppUrl(
         profile.primaryWhatsApp,
@@ -287,14 +489,6 @@ export function CheckoutDrawer({
         messageWithTracking
       );
       const pickupAddress = `${profile.name}, ${profile.address.replace(/,\s*New Delhi$/i, '')}`;
-      const hasUpiConfirmation =
-        form.upiPaidConfirmed || form.upiReference.trim().length > 0;
-      const paymentStatus =
-        form.paymentMethod === 'upi_qr'
-          ? hasUpiConfirmation
-            ? 'Paytm / UPI Paid ✅'
-            : 'Paytm / UPI QR (Verify)'
-          : 'Pay at Counter Pickup';
 
       setIsBookingShadowfax(false);
       setShadowfaxSession({
@@ -306,7 +500,7 @@ export function CheckoutDrawer({
         customerPhone: form.customerPhone.trim(),
         totalItems: totals.totalItems,
         grandTotal: totals.grandTotal,
-        paymentStatus,
+        paymentStatus: `✅ AUTO-VERIFIED PAID ONLINE (Txn ID: ${razorpayPaymentId})`,
         whatsappMessage: messageWithTracking,
         whatsappUrl: urlWithTracking,
         secondaryWhatsappUrl: secondaryUrlWithTracking,
@@ -314,14 +508,154 @@ export function CheckoutDrawer({
     }, 1500);
   };
 
+  const finalizeVerifiedPickupOrder = (razorpayPaymentId: string) => {
+    persistOrderOnce(orderRef, null, razorpayPaymentId);
+    const verifiedMessage = formatWhatsAppOrderMessage(
+      profile,
+      entries,
+      form,
+      orderRef,
+      undefined,
+      appliedCoupon,
+      razorpayPaymentId
+    );
+    const verifiedUrl = buildWhatsAppUrl(
+      profile.primaryWhatsApp,
+      verifiedMessage
+    );
+    const verifiedSecondaryUrl = buildWhatsAppUrl(
+      profile.secondaryWhatsApp,
+      verifiedMessage
+    );
+
+    setOrderDispatched({
+      ref: orderRef,
+      message: verifiedMessage,
+      url: verifiedUrl,
+      secondaryUrl: verifiedSecondaryUrl,
+      total: totals.grandTotal,
+      razorpayPaymentId,
+    });
+  };
+
+  const handleRazorpayCheckout = async () => {
+    if (!isFormValid) {
+      setShowErrors(true);
+      return;
+    }
+    if (isOpeningRazorpay || isBookingShadowfax) return;
+
+    setShowErrors(false);
+    setPaymentError(null);
+    setIsOpeningRazorpay(true);
+
+    const sdkReady = await loadRazorpayCheckoutScript();
+    if (!sdkReady) {
+      setIsOpeningRazorpay(false);
+      setPaymentError(
+        'Payment not completed — order was not placed (could not load Razorpay checkout).'
+      );
+      return;
+    }
+
+    let handlerCompleted = false;
+    const amountInPaise = Math.round(totals.grandTotal * 100);
+
+    const rzp = createRazorpayInstance({
+      key: profile.razorpayKeyId,
+      amount: amountInPaise,
+      currency: 'INR',
+      name: profile.name,
+      description: `Order #${orderRef} · ${
+        form.fulfillment === 'delivery'
+          ? 'Vikaspuri Delivery'
+          : 'Counter Self-Pickup'
+      }`,
+      image: '/favicon.png',
+      prefill: {
+        name: form.customerName.trim(),
+        contact: form.customerPhone.trim(),
+      },
+      notes: {
+        orderRef,
+        fulfillment: form.fulfillment,
+        scheduledSlot: form.isScheduled ? form.scheduledSlot : 'Instant',
+      },
+      theme: {
+        color: '#D32F2F',
+      },
+      modal: {
+        ondismiss: () => {
+          if (!handlerCompleted) {
+            setIsOpeningRazorpay(false);
+            setPaymentError('Payment not completed — order was not placed');
+          }
+        },
+      },
+      handler: async (response) => {
+        const paymentId = response?.razorpay_payment_id?.trim();
+        if (!paymentId) {
+          setIsOpeningRazorpay(false);
+          setPaymentError('Payment not completed — order was not placed');
+          return;
+        }
+
+        const verification = await verifyRazorpayPaymentOnServer(response);
+        if (!verification.ok) {
+          setIsOpeningRazorpay(false);
+          setPaymentError(
+            'Payment verification failed — order was not placed'
+          );
+          return;
+        }
+
+        handlerCompleted = true;
+        setIsOpeningRazorpay(false);
+        setPaymentError(null);
+
+        if (form.fulfillment === 'delivery') {
+          finalizeVerifiedDeliveryOrder(paymentId);
+        } else {
+          finalizeVerifiedPickupOrder(paymentId);
+        }
+      },
+    });
+
+    if (!rzp) {
+      setIsOpeningRazorpay(false);
+      setPaymentError('Payment not completed — order was not placed');
+      return;
+    }
+
+    rzp.on('payment.failed', () => {
+      if (!handlerCompleted) {
+        setIsOpeningRazorpay(false);
+        setPaymentError('Payment not completed — order was not placed');
+      }
+    });
+
+    try {
+      rzp.open();
+    } catch {
+      setIsOpeningRazorpay(false);
+      setPaymentError('Payment not completed — order was not placed');
+    }
+  };
+
   const handleStartFresh = () => {
     onClearCart();
     setOrderDispatched(null);
     setShadowfaxSession(null);
     setIsBookingShadowfax(false);
+    setIsOpeningRazorpay(false);
+    setPaymentError(null);
     setShowErrors(false);
+    setAppliedCouponCode(null);
+    setVerifiedNewUserPhone(null);
+    setCouponError(null);
+    setNeedsPhoneFocus(false);
     setForm((prev) => ({
-      ...INITIAL_FORM,
+      ...createInitialForm(),
       customerName: prev.customerName,
       customerPhone: prev.customerPhone,
     }));
@@ -397,8 +731,16 @@ export function CheckoutDrawer({
                       </span>
                       <div>
                         <p className="text-sm font-semibold text-[#3E2723]">
-                          WhatsApp order ready — {formatINR(orderDispatched.total)}
+                          {orderDispatched.razorpayPaymentId
+                            ? `Payment Confirmed — ${formatINR(orderDispatched.total)}`
+                            : `WhatsApp order ready — ${formatINR(orderDispatched.total)}`}
                         </p>
+                        {orderDispatched.razorpayPaymentId && (
+                          <p className="mt-1 inline-flex items-center rounded-md bg-[#166534]/10 px-2 py-0.5 font-mono text-[11px] font-bold text-[#166534]">
+                            ✅ AUTO-VERIFIED PAID ONLINE (Txn ID:{' '}
+                            {orderDispatched.razorpayPaymentId})
+                          </p>
+                        )}
                         <p className="mt-1 text-xs leading-relaxed text-[#6D544C]">
                           Tap send inside WhatsApp so our counter at D-Block Market can confirm your
                           order immediately. You can also copy the message below.
@@ -551,9 +893,11 @@ export function CheckoutDrawer({
                               )}
                               <p className="mt-0.5 flex items-center gap-1.5 text-xs tabular-nums text-[#6D544C]">
                                 <span>{formatINR(entry.unitPriceInr)} each</span>
-                                <span className="line-through text-[#9A847C]">
-                                  {formatINR(entry.unitZomatoPriceInr)}
-                                </span>
+                                {entry.unitZomatoPriceInr > entry.unitPriceInr && (
+                                  <span className="line-through text-[#9A847C]">
+                                    {formatINR(entry.unitZomatoPriceInr)}
+                                  </span>
+                                )}
                                 {isAtMaxLimit && (
                                   <span className="font-medium text-[#D32F2F]">
                                     · Max {maxQty}
@@ -615,11 +959,32 @@ export function CheckoutDrawer({
                           </div>
                         );
                       })}
+                    </div>
 
-                      {/* Bill Totals */}
+                    {/* Zomato-style Complete Your Order / Smart Cart-Aware Add-Ons Carousel */}
+                    <CheckoutAddOnsCarousel
+                      entries={entries}
+                      onAddItem={onAddItem}
+                    />
+
+                    {/* Zomato-style Promo / Coupon Code Section */}
+                    <CheckoutCouponSection
+                      entries={entries}
+                      subtotal={totals.subtotal}
+                      appliedCoupon={appliedCoupon}
+                      isVerifying={isVerifyingCoupon}
+                      couponError={couponError}
+                      needsPhoneFocus={needsPhoneFocus}
+                      onApplyCode={handleApplyCoupon}
+                      onRemoveCoupon={handleRemoveCoupon}
+                      onFocusPhoneField={handleFocusPhoneField}
+                    />
+
+                    {/* Bill Summary */}
+                    <div className="mt-4 overflow-hidden rounded-2xl border border-[#EADFD4] bg-white">
                       <div className="space-y-1.5 bg-[#FFFDF9] px-4 py-3.5 text-xs">
                         <div className="flex justify-between text-[#6D544C]">
-                          <span>Items Subtotal (Direct Price)</span>
+                          <span>Item Total</span>
                           <span className="flex items-center gap-1.5 tabular-nums font-medium text-[#3E2723]">
                             {totals.totalSavings > 0 && (
                               <span className="line-through text-[#9A847C] font-normal">
@@ -637,6 +1002,14 @@ export function CheckoutDrawer({
                             </span>
                           </div>
                         )}
+                        {appliedCoupon && totals.couponDiscount > 0 && (
+                          <div className="flex justify-between font-semibold text-[#166534]">
+                            <span>Coupon Discount ({appliedCoupon.code})</span>
+                            <span className="tabular-nums">
+                              −{formatINR(totals.couponDiscount)}
+                            </span>
+                          </div>
+                        )}
                         <div className="flex justify-between text-[#6D544C]">
                           <span>
                             {form.fulfillment === 'pickup'
@@ -650,7 +1023,7 @@ export function CheckoutDrawer({
                           </span>
                         </div>
                         <div className="flex justify-between border-t border-[#EADFD4] pt-2.5 text-sm font-semibold text-[#3E2723]">
-                          <span>Total Payable</span>
+                          <span>Final Total</span>
                           <span className="tabular-nums text-[#D32F2F]">
                             {formatINR(totals.grandTotal)}
                           </span>
@@ -719,13 +1092,14 @@ export function CheckoutDrawer({
                         type="button"
                         role="radio"
                         aria-checked={form.fulfillment === 'delivery'}
-                        onClick={() =>
+                        onClick={() => {
+                          setPaymentError(null);
                           setForm((prev) => ({
                             ...prev,
                             fulfillment: 'delivery',
-                            paymentMethod: 'upi_qr',
-                          }))
-                        }
+                            paymentMethod: 'RAZORPAY',
+                          }));
+                        }}
                         className={`flex min-h-[54px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
                           form.fulfillment === 'delivery'
                             ? 'border-[#D32F2F] bg-white ring-1 ring-[#D32F2F]'
@@ -750,6 +1124,41 @@ export function CheckoutDrawer({
                         </div>
                       </button>
                     </div>
+
+                    {/* Zomato-style Order Timing / Schedule Delivery Selector */}
+                    <CheckoutScheduleSelector
+                      fulfillment={form.fulfillment}
+                      isScheduled={form.isScheduled}
+                      scheduledDate={form.scheduledDate}
+                      scheduledTimeMinutes={form.scheduledTimeMinutes}
+                      scheduledSlot={form.scheduledSlot}
+                      scheduleError={showErrors ? scheduleError : undefined}
+                      onModeChange={(nextScheduled) => {
+                        if (nextScheduled) {
+                          const freshDefault = getDefaultScheduleSelection();
+                          setForm((prev) => ({
+                            ...prev,
+                            isScheduled: true,
+                            scheduledDate: freshDefault.isoDate,
+                            scheduledTimeMinutes: freshDefault.minutes,
+                            scheduledSlot: freshDefault.slotLabel,
+                          }));
+                        } else {
+                          setForm((prev) => ({
+                            ...prev,
+                            isScheduled: false,
+                          }));
+                        }
+                      }}
+                      onScheduleChange={(next) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          scheduledDate: next.isoDate,
+                          scheduledTimeMinutes: next.minutes,
+                          scheduledSlot: next.slotLabel,
+                        }))
+                      }
+                    />
 
                     {/* Customer Name */}
                     <div>
@@ -784,44 +1193,50 @@ export function CheckoutDrawer({
 
                     {/* Conditional Pickup Time Dropdown OR Local Vikaspuri Delivery Address */}
                     {form.fulfillment === 'pickup' ? (
-                      <div>
-                        <label
-                          htmlFor="checkout-pickup-time"
-                          className="block text-xs font-medium text-[#3E2723]"
-                        >
-                          Pickup Time <span className="text-[#D32F2F]">*</span>
-                        </label>
-                        <div className="relative mt-1.5">
-                          <Clock
-                            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#6D544C]"
-                            aria-hidden="true"
-                          />
-                          <select
-                            id="checkout-pickup-time"
-                            value={form.pickupTime}
-                            onChange={(e) =>
-                              setForm((prev) => ({
-                                ...prev,
-                                pickupTime: e.target.value,
-                              }))
-                            }
-                            className="w-full min-h-[44px] appearance-none rounded-xl border border-[#EADFD4] bg-white pr-10 pl-10 text-sm font-medium text-[#3E2723] focus:border-[#D32F2F] focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/20 cursor-pointer"
-                          >
-                            {PICKUP_TIME_SLOTS.map((slot) => (
-                              <option key={slot} value={slot}>
-                                {slot}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown
-                            className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-[#6D544C]"
-                            aria-hidden="true"
-                          />
-                        </div>
-                        <p className="mt-2 text-xs text-[#6D544C]">
-                          Counter pickup at {profile.address}
+                      form.isScheduled ? (
+                        <p className="rounded-xl border border-[#EADFD4] bg-[#F7F1E8] px-3 py-2 text-xs font-medium leading-relaxed text-[#3E2723]">
+                          Scheduled counter pickup at {profile.address}
                         </p>
-                      </div>
+                      ) : (
+                        <div>
+                          <label
+                            htmlFor="checkout-pickup-time"
+                            className="block text-xs font-medium text-[#3E2723]"
+                          >
+                            Pickup Time <span className="text-[#D32F2F]">*</span>
+                          </label>
+                          <div className="relative mt-1.5">
+                            <Clock
+                              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#6D544C]"
+                              aria-hidden="true"
+                            />
+                            <select
+                              id="checkout-pickup-time"
+                              value={form.pickupTime}
+                              onChange={(e) =>
+                                setForm((prev) => ({
+                                  ...prev,
+                                  pickupTime: e.target.value,
+                                }))
+                              }
+                              className="w-full min-h-[44px] appearance-none rounded-xl border border-[#EADFD4] bg-white pr-10 pl-10 text-sm font-medium text-[#3E2723] focus:border-[#D32F2F] focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/20 cursor-pointer"
+                            >
+                              {PICKUP_TIME_SLOTS.map((slot) => (
+                                <option key={slot} value={slot}>
+                                  {slot}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown
+                              className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-[#6D544C]"
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <p className="mt-2 text-xs text-[#6D544C]">
+                            Counter pickup at {profile.address}
+                          </p>
+                        </div>
+                      )
                     ) : (
                       <div>
                         <label
@@ -880,6 +1295,7 @@ export function CheckoutDrawer({
                           )}
                         </label>
                         <input
+                          ref={phoneInputRef}
                           id="checkout-phone"
                           type="tel"
                           autoComplete="tel"
@@ -927,7 +1343,7 @@ export function CheckoutDrawer({
                     </div>
                   </section>
 
-                  {/* Section 3: Payment Option Selector */}
+                  {/* Section 3: Automated Multi-Mode Online Checkout via Razorpay */}
                   <section aria-label="Payment method" className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6D544C]">
@@ -935,8 +1351,8 @@ export function CheckoutDrawer({
                       </h3>
                       <span className="text-[11px] font-medium text-[#166534]">
                         {form.fulfillment === 'delivery'
-                          ? 'Prepaid Paytm / UPI QR'
-                          : 'UPI QR or Pay at Counter'}
+                          ? 'Automated Online Checkout'
+                          : 'Online or Pay at Counter'}
                       </span>
                     </div>
 
@@ -945,10 +1361,10 @@ export function CheckoutDrawer({
                       role="radiogroup"
                       aria-label="Select payment method"
                     >
-                      {/* Option 1 (Default): Pay via Paytm / UPI QR Now */}
+                      {/* Option 1 (Default — Automated): Pay Online Now via Razorpay */}
                       <div
                         className={`rounded-2xl border bg-white transition-colors ${
-                          form.paymentMethod === 'upi_qr'
+                          form.paymentMethod === 'RAZORPAY'
                             ? 'border-[#D32F2F] ring-1 ring-[#D32F2F]'
                             : 'border-[#EADFD4] hover:border-[#3E2723]/30'
                         }`}
@@ -956,226 +1372,85 @@ export function CheckoutDrawer({
                         <button
                           type="button"
                           role="radio"
-                          aria-checked={form.paymentMethod === 'upi_qr'}
-                          onClick={() =>
+                          aria-checked={form.paymentMethod === 'RAZORPAY'}
+                          onClick={() => {
+                            setPaymentError(null);
                             setForm((prev) => ({
                               ...prev,
-                              paymentMethod: 'upi_qr',
-                            }))
-                          }
+                              paymentMethod: 'RAZORPAY',
+                            }));
+                          }}
                           className="flex w-full items-start gap-3 p-4 text-left cursor-pointer"
                         >
                           <span
                             className={`mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl shrink-0 ${
-                              form.paymentMethod === 'upi_qr'
+                              form.paymentMethod === 'RAZORPAY'
                                 ? 'bg-[#D32F2F]/10 text-[#D32F2F]'
                                 : 'bg-[#F7F1E8] text-[#6D544C]'
                             }`}
                           >
-                            <QrCode className="h-4 w-4" aria-hidden="true" />
+                            <CreditCard className="h-4 w-4" aria-hidden="true" />
                           </span>
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-semibold text-[#3E2723]">
-                              Pay via Paytm / UPI QR Now
+                              Pay Online Now (UPI, Cards, NetBanking, Wallets)
                             </p>
                             <p className="mt-0.5 text-xs text-[#6D544C]">
-                              Scan Kream&apos;s Bakery Paytm QR in Paytm, GPay,
-                              PhonePe, or any UPI app.
+                              Instant Razorpay checkout — zero manual UTR entry required.
                             </p>
                           </div>
                         </button>
 
-                        {form.paymentMethod === 'upi_qr' && (
-                          <div className="border-t border-[#EADFD4] px-4 py-4 space-y-3.5">
-                            <div className="flex flex-col items-center rounded-xl bg-[#FFFDF9] p-4 text-center">
-                              <img
-                                src={PAYTM_UPI_QR_SRC}
-                                alt="Kream's Bakery Paytm UPI QR Code"
-                                className="w-48 h-48 object-contain mx-auto rounded-xl border border-[#EADFD4] p-2 bg-white"
-                              />
-
-                              <p className="mt-3 text-base font-bold tabular-nums text-[#3E2723]">
-                                Pay {formatINR(totals.grandTotal)}
-                              </p>
-
-                              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-                                <div className="inline-flex items-center gap-2 rounded-lg border border-[#EADFD4] bg-white px-3 py-1.5">
-                                  <span className="font-mono text-xs text-[#3E2723]">
-                                    {profile.upiId}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={handleCopyUpi}
-                                    className="inline-flex items-center gap-1 text-xs font-medium text-[#D32F2F] hover:text-[#B71C1C] cursor-pointer"
-                                  >
-                                    {copiedUpi ? (
-                                      <>
-                                        <Check
-                                          className="h-3.5 w-3.5"
-                                          aria-hidden="true"
-                                        />
-                                        <span>Copied</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy
-                                          className="h-3.5 w-3.5"
-                                          aria-hidden="true"
-                                        />
-                                        <span>Copy</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
-
-                                <a
-                                  href={PAYTM_UPI_QR_SRC}
-                                  download="Kreams-Bakery-Paytm-UPI-QR.png"
-                                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[#EADFD4] bg-white px-3 py-1.5 text-xs font-semibold text-[#3E2723] hover:bg-[#F7F1E8] transition-colors"
+                        {form.paymentMethod === 'RAZORPAY' && (
+                          <div className="border-t border-[#EADFD4] px-4 py-3.5 space-y-3 bg-[#FFFDF9] rounded-b-2xl">
+                            {/* Crisp Supported Payment Method Badges */}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {ONLINE_PAYMENT_BADGES.map((method) => (
+                                <span
+                                  key={method}
+                                  className="inline-flex items-center rounded-md border border-[#EADFD4] bg-white px-2 py-1 text-[11px] font-semibold text-[#3E2723]"
                                 >
-                                  <Download
-                                    className="h-3.5 w-3.5 text-[#D32F2F]"
-                                    aria-hidden="true"
-                                  />
-                                  <span>Download / Save QR</span>
-                                </a>
-                              </div>
+                                  {method}
+                                </span>
+                              ))}
                             </div>
 
-                            {/* Mandatory UPI Payment Completed Checkbox */}
-                            <label
-                              className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium text-[#3E2723] cursor-pointer select-none transition-colors ${
-                                form.upiPaidConfirmed
-                                  ? 'border-[#16A34A]/45 bg-[#16A34A]/5'
-                                  : 'border-[#EADFD4] bg-[#FFFDF9] hover:border-[#D32F2F]/40'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                required
-                                checked={form.upiPaidConfirmed}
-                                onChange={(e) =>
-                                  setForm((prev) => ({
-                                    ...prev,
-                                    upiPaidConfirmed: e.target.checked,
-                                  }))
-                                }
-                                className="mt-0.5 h-4 w-4 rounded border-[#D8C9BC] text-[#16A34A] accent-[#16A34A] focus:ring-[#16A34A] cursor-pointer"
+                            {/* Bank-Verified Security Note */}
+                            <div className="flex items-center gap-2 rounded-xl border border-[#16A34A]/30 bg-[#F0FDF4] px-3 py-2 text-xs font-semibold text-[#166534]">
+                              <ShieldCheck
+                                className="h-4 w-4 shrink-0 text-[#16A34A]"
+                                aria-hidden="true"
                               />
-                              <span className="leading-snug">
-                                I have completed the UPI payment of{' '}
-                                <strong className="tabular-nums">
-                                  {formatINR(totals.grandTotal)}
-                                </strong>{' '}
-                                <span className="text-[#D32F2F]">*</span>
+                              <span>
+                                🔒 100% Bank-Verified Instant Confirmation
                               </span>
-                            </label>
-
-                            {/* Mandatory 12-digit UPI Ref / UTR Input */}
-                            <div>
-                              <div className="flex items-center justify-between gap-2">
-                                <label
-                                  htmlFor="checkout-utr"
-                                  className="block text-xs font-semibold text-[#3E2723]"
-                                >
-                                  12-Digit UPI Ref / UTR{' '}
-                                  <span className="text-[#D32F2F]">*</span>
-                                </label>
-                                <span
-                                  className={`font-mono text-[11px] font-semibold tabular-nums ${
-                                    isUtrValid
-                                      ? 'text-[#166534]'
-                                      : 'text-[#B45309]'
-                                  }`}
-                                >
-                                  {utrDigits.length}/12 digits
-                                </span>
-                              </div>
-                              <input
-                                id="checkout-utr"
-                                type="text"
-                                inputMode="numeric"
-                                pattern="[0-9]{12}"
-                                maxLength={12}
-                                required
-                                placeholder="Enter 12-digit UTR (e.g., 412890123456)"
-                                value={form.upiReference}
-                                onChange={(e) => {
-                                  const cleaned = e.target.value
-                                    .replace(/\D/g, '')
-                                    .slice(0, 12);
-                                  setForm((prev) => ({
-                                    ...prev,
-                                    upiReference: cleaned,
-                                  }));
-                                }}
-                                className={`mt-1.5 w-full min-h-[42px] rounded-xl border bg-white px-3 py-2 font-mono text-xs tracking-wider text-[#3E2723] placeholder:font-sans placeholder:tracking-normal placeholder:text-[#9A847C] focus:outline-none focus:ring-2 ${
-                                  isUtrValid
-                                    ? 'border-[#16A34A] focus:border-[#16A34A] focus:ring-[#16A34A]/20'
-                                    : 'border-[#EADFD4] focus:border-[#D32F2F] focus:ring-[#D32F2F]/20'
-                                }`}
-                              />
-
-                              {/* Live Step-by-Step Payment Verification Helper */}
-                              {!isUtrValid ? (
-                                <div
-                                  role="status"
-                                  className="mt-2.5 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-3 py-2.5 text-xs font-medium leading-relaxed text-[#92400E]"
-                                >
-                                  ℹ️ Step 1: Scan the QR above, pay{' '}
-                                  <strong className="tabular-nums">
-                                    {formatINR(totals.grandTotal)}
-                                  </strong>
-                                  , and enter the 12-digit UPI Ref / UTR number
-                                  from your Paytm/GPay/PhonePe receipt (
-                                  <span className="font-mono font-semibold">
-                                    {utrDigits.length}/12
-                                  </span>{' '}
-                                  digits entered).
-                                </div>
-                              ) : !form.upiPaidConfirmed ? (
-                                <div
-                                  role="status"
-                                  className="mt-2.5 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-3 py-2.5 text-xs font-medium leading-relaxed text-[#92400E]"
-                                >
-                                  ℹ️ Step 2: Please tick the confirmation box
-                                  above to unlock your order button.
-                                </div>
-                              ) : (
-                                <div
-                                  role="status"
-                                  className="mt-2.5 rounded-xl border border-[#16A34A]/35 bg-[#F0FDF4] px-3 py-2.5 text-xs font-semibold leading-relaxed text-[#166534]"
-                                >
-                                  ✅ Payment details verified! You can now place
-                                  your order.
-                                </div>
-                              )}
                             </div>
                           </div>
                         )}
                       </div>
 
-                      {/* Option 2: Pay at Counter Pickup (Only shown for Counter Self-Pickup) */}
+                      {/* Option 2 (Pickup Only): Pay at Counter Pickup */}
                       {form.fulfillment === 'pickup' && (
                         <button
                           type="button"
                           role="radio"
-                          aria-checked={form.paymentMethod === 'upi_on_delivery'}
-                          onClick={() =>
+                          aria-checked={form.paymentMethod === 'PAY_AT_COUNTER'}
+                          onClick={() => {
+                            setPaymentError(null);
                             setForm((prev) => ({
                               ...prev,
-                              paymentMethod: 'upi_on_delivery',
-                            }))
-                          }
+                              paymentMethod: 'PAY_AT_COUNTER',
+                            }));
+                          }}
                           className={`flex w-full items-start gap-3 rounded-2xl border p-4 text-left transition-colors cursor-pointer ${
-                            form.paymentMethod === 'upi_on_delivery'
+                            form.paymentMethod === 'PAY_AT_COUNTER'
                               ? 'border-[#D32F2F] bg-white ring-1 ring-[#D32F2F]'
                               : 'border-[#EADFD4] bg-white hover:border-[#3E2723]/30'
                           }`}
                         >
                           <span
                             className={`mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl shrink-0 ${
-                              form.paymentMethod === 'upi_on_delivery'
+                              form.paymentMethod === 'PAY_AT_COUNTER'
                                 ? 'bg-[#D32F2F]/10 text-[#D32F2F]'
                                 : 'bg-[#F7F1E8] text-[#6D544C]'
                             }`}
@@ -1224,26 +1499,27 @@ export function CheckoutDrawer({
 
             {/* Pinned Bottom Action Bar */}
             {!orderDispatched && entries.length > 0 && (
-              <div className="border-t border-[#EADFD4] bg-white px-5 py-4">
-                {isPaymentLocked ? (
-                  <button
-                    type="button"
-                    disabled
-                    aria-disabled="true"
-                    className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-[#D8C9BC] bg-[#F5EFE9] px-4 py-3 text-xs sm:text-sm font-semibold text-[#7A635A] cursor-not-allowed"
+              <div className="border-t border-[#EADFD4] bg-white px-5 py-4 space-y-2.5">
+                {paymentError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-[#DC2626]/35 bg-[#FEF2F2] px-3 py-2.5 text-xs font-semibold text-[#B91C1C]"
                   >
-                    <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="text-center leading-snug">
-                      {lockedButtonLabel}
-                    </span>
-                  </button>
-                ) : form.fulfillment === 'delivery' ? (
+                    <AlertCircle
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{paymentError}</span>
+                  </div>
+                )}
+
+                {isOnlineRazorpay ? (
                   <button
                     type="button"
-                    disabled={isBookingShadowfax}
-                    onClick={handlePlaceDeliveryOrder}
+                    disabled={isOpeningRazorpay || isBookingShadowfax}
+                    onClick={() => void handleRazorpayCheckout()}
                     className={`flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D32F2F] focus-visible:ring-offset-2 ${
-                      isBookingShadowfax
+                      isOpeningRazorpay || isBookingShadowfax
                         ? 'bg-[#3E2723] text-[#FFFDF9] cursor-wait'
                         : isFormValid
                           ? 'bg-[#D32F2F] text-white hover:bg-[#B71C1C] active:scale-[0.99] cursor-pointer shadow-sm'
@@ -1258,10 +1534,20 @@ export function CheckoutDrawer({
                         />
                         <span>Booking nearest Shadowfax rider...</span>
                       </>
+                    ) : isOpeningRazorpay ? (
+                      <>
+                        <Loader2
+                          className="h-4 w-4 animate-spin shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Opening Razorpay Secure Checkout...</span>
+                      </>
                     ) : (
                       <>
-                        <Bike className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Place Order • {formatINR(totals.grandTotal)}</span>
+                        <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          Pay {formatINR(totals.grandTotal)} &amp; Confirm Order
+                        </span>
                       </>
                     )}
                   </button>
@@ -1271,26 +1557,21 @@ export function CheckoutDrawer({
                       href={whatsappUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      onClick={handleValidWhatsAppClick}
-                      className={`flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold text-white transition-colors active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
-                        isUpiQrSelected
-                          ? 'bg-[#D32F2F] hover:bg-[#B71C1C] focus-visible:ring-[#D32F2F] shadow-sm'
-                          : 'bg-[#16A34A] hover:bg-[#15803D] focus-visible:ring-[#16A34A]'
-                      }`}
+                      onClick={handleCounterPickupWhatsAppClick}
+                      className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#15803D] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16A34A] focus-visible:ring-offset-2"
                     >
                       <MessageCircle className="h-4 w-4" aria-hidden="true" />
                       <span>
-                        {isUpiQrSelected
-                          ? `Place Order • ${formatINR(totals.grandTotal)}`
-                          : `Confirm & Send Order Details on WhatsApp • ${formatINR(totals.grandTotal)}`}
+                        Confirm &amp; Send Order Details on WhatsApp •{' '}
+                        {formatINR(totals.grandTotal)}
                       </span>
                     </a>
-                    <div className="mt-2.5 text-center">
+                    <div className="pt-0.5 text-center">
                       <a
                         href={secondaryWhatsappUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={handleValidWhatsAppClick}
+                        onClick={handleCounterPickupWhatsAppClick}
                         className="inline-flex items-center gap-1 text-xs font-medium text-[#6D544C] underline decoration-[#D8C9BC] underline-offset-4 hover:text-[#3E2723] hover:decoration-[#3E2723] transition-colors"
                       >
                         <span>Counter busy? Send to Owner Backup WhatsApp</span>
@@ -1306,18 +1587,16 @@ export function CheckoutDrawer({
                   >
                     <MessageCircle className="h-4 w-4" aria-hidden="true" />
                     <span>
-                      {isUpiQrSelected
-                        ? `Place Order • ${formatINR(totals.grandTotal)}`
-                        : `Confirm & Send Order Details on WhatsApp • ${formatINR(totals.grandTotal)}`}
+                      Confirm &amp; Send Order Details on WhatsApp •{' '}
+                      {formatINR(totals.grandTotal)}
                     </span>
                   </button>
                 )}
-                <p className="mt-2 text-center text-[11px] text-[#6D544C]">
-                  {isPaymentLocked
-                    ? 'Enter your 12-digit UTR & tick payment confirmation above to unlock'
-                    : form.fulfillment === 'delivery'
-                      ? 'Books an Express Shadowfax bike rider & generates your live Tracking ID'
-                      : `Opens WhatsApp with your itemized ₹ bill pre-filled for ${profile.name}`}
+
+                <p className="text-center text-[11px] text-[#6D544C]">
+                  {isOnlineRazorpay
+                    ? 'Opens official Razorpay popup — order confirms automatically after bank verification'
+                    : `Opens WhatsApp with your itemized ₹ bill pre-filled for ${profile.name}`}
                 </p>
               </div>
             )}

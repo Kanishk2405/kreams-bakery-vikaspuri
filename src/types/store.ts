@@ -7,6 +7,7 @@ export interface StoreConfig {
   primaryWhatsApp: string;
   secondaryWhatsApp: string;
   upiId: string;
+  razorpayKeyId: string;
   fssaiLicense: string;
 }
 
@@ -69,16 +70,18 @@ export interface CartEntry {
 
 export type FulfillmentMode = 'pickup' | 'delivery';
 
-export type PaymentMethod = 'upi_on_delivery' | 'upi_qr';
+export type PaymentMethod = 'RAZORPAY' | 'PAY_AT_COUNTER';
 
 export interface CheckoutFormState {
   customerName: string;
   customerPhone: string;
   fulfillment: FulfillmentMode;
+  isScheduled: boolean;
+  scheduledDate: string;
+  scheduledTimeMinutes: number;
+  scheduledSlot: string;
   deliveryAddress: string;
   pickupTime: string;
   paymentMethod: PaymentMethod;
-  upiPaidConfirmed: boolean;
-  upiReference: string;
   orderNote: string;
 }

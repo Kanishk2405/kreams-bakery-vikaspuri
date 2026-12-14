@@ -1,0 +1,15 @@
+{
+  "name": "Kream's Bakery — Vikaspuri",
+  "short_name": "Kream's Bakery",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFDF9",
+  "theme_color": "#3E2723",
+  "icons": [
+    {
+      "src": "/favicon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

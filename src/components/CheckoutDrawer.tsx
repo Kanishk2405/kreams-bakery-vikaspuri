@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  Lock,
   MessageCircle,
   Minus,
   Plus,
@@ -166,6 +167,19 @@ export function CheckoutDrawer({
     [profile.secondaryWhatsApp, formattedMessage]
   );
 
+  const utrDigits = form.upiReference.replace(/\D/g, '');
+  const isUtrValid = utrDigits.length === 12;
+  const isUpiQrSelected = form.paymentMethod === 'upi_qr';
+  const isUpiPaymentComplete =
+    !isUpiQrSelected || (isUtrValid && form.upiPaidConfirmed);
+  const isPaymentLocked = isUpiQrSelected && !isUpiPaymentComplete;
+
+  const lockedButtonLabel = !isUtrValid && !form.upiPaidConfirmed
+    ? 'Complete UPI Payment & Enter 12-Digit UTR to Order'
+    : !isUtrValid
+      ? `Enter 12-Digit UTR (${utrDigits.length}/12) to Order`
+      : 'Tick UPI Payment Confirmation to Order';
+
   const nameError =
     form.customerName.trim().length < 2 ? 'Enter your name for the order' : '';
   const addressError =
@@ -179,7 +193,11 @@ export function CheckoutDrawer({
       : '';
 
   const isFormValid =
-    entries.length > 0 && !nameError && !addressError && !phoneError;
+    entries.length > 0 &&
+    !nameError &&
+    !addressError &&
+    !phoneError &&
+    isUpiPaymentComplete;
 
   const handleCopyUpi = async () => {
     try {
@@ -1024,10 +1042,17 @@ export function CheckoutDrawer({
                               </div>
                             </div>
 
-                            {/* UPI Payment Completed Checkbox */}
-                            <label className="flex items-start gap-2.5 rounded-xl border border-[#EADFD4] bg-[#FFFDF9] px-3.5 py-2.5 text-xs font-medium text-[#3E2723] cursor-pointer select-none hover:border-[#166534]/40 transition-colors">
+                            {/* Mandatory UPI Payment Completed Checkbox */}
+                            <label
+                              className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium text-[#3E2723] cursor-pointer select-none transition-colors ${
+                                form.upiPaidConfirmed
+                                  ? 'border-[#16A34A]/45 bg-[#16A34A]/5'
+                                  : 'border-[#EADFD4] bg-[#FFFDF9] hover:border-[#D32F2F]/40'
+                              }`}
+                            >
                               <input
                                 type="checkbox"
+                                required
                                 checked={form.upiPaidConfirmed}
                                 onChange={(e) =>
                                   setForm((prev) => ({
@@ -1041,33 +1066,90 @@ export function CheckoutDrawer({
                                 I have completed the UPI payment of{' '}
                                 <strong className="tabular-nums">
                                   {formatINR(totals.grandTotal)}
-                                </strong>
+                                </strong>{' '}
+                                <span className="text-[#D32F2F]">*</span>
                               </span>
                             </label>
 
-                            {/* Optional 12-digit UPI Ref / UTR Input */}
+                            {/* Mandatory 12-digit UPI Ref / UTR Input */}
                             <div>
-                              <label
-                                htmlFor="checkout-utr"
-                                className="block text-xs font-medium text-[#6D544C]"
-                              >
-                                12-Digit UPI Ref / UTR (optional)
-                              </label>
+                              <div className="flex items-center justify-between gap-2">
+                                <label
+                                  htmlFor="checkout-utr"
+                                  className="block text-xs font-semibold text-[#3E2723]"
+                                >
+                                  12-Digit UPI Ref / UTR{' '}
+                                  <span className="text-[#D32F2F]">*</span>
+                                </label>
+                                <span
+                                  className={`font-mono text-[11px] font-semibold tabular-nums ${
+                                    isUtrValid
+                                      ? 'text-[#166534]'
+                                      : 'text-[#B45309]'
+                                  }`}
+                                >
+                                  {utrDigits.length}/12 digits
+                                </span>
+                              </div>
                               <input
                                 id="checkout-utr"
                                 type="text"
                                 inputMode="numeric"
-                                maxLength={24}
-                                placeholder="e.g., 434712985410"
+                                pattern="[0-9]{12}"
+                                maxLength={12}
+                                required
+                                placeholder="Enter 12-digit UTR (e.g., 412890123456)"
                                 value={form.upiReference}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const cleaned = e.target.value
+                                    .replace(/\D/g, '')
+                                    .slice(0, 12);
                                   setForm((prev) => ({
                                     ...prev,
-                                    upiReference: e.target.value,
-                                  }))
-                                }
-                                className="mt-1.5 w-full min-h-[40px] rounded-xl border border-[#EADFD4] bg-white px-3 py-2 font-mono text-xs text-[#3E2723] placeholder:text-[#9A847C] focus:border-[#D32F2F] focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/20"
+                                    upiReference: cleaned,
+                                  }));
+                                }}
+                                className={`mt-1.5 w-full min-h-[42px] rounded-xl border bg-white px-3 py-2 font-mono text-xs tracking-wider text-[#3E2723] placeholder:font-sans placeholder:tracking-normal placeholder:text-[#9A847C] focus:outline-none focus:ring-2 ${
+                                  isUtrValid
+                                    ? 'border-[#16A34A] focus:border-[#16A34A] focus:ring-[#16A34A]/20'
+                                    : 'border-[#EADFD4] focus:border-[#D32F2F] focus:ring-[#D32F2F]/20'
+                                }`}
                               />
+
+                              {/* Live Step-by-Step Payment Verification Helper */}
+                              {!isUtrValid ? (
+                                <div
+                                  role="status"
+                                  className="mt-2.5 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-3 py-2.5 text-xs font-medium leading-relaxed text-[#92400E]"
+                                >
+                                  ℹ️ Step 1: Scan the QR above, pay{' '}
+                                  <strong className="tabular-nums">
+                                    {formatINR(totals.grandTotal)}
+                                  </strong>
+                                  , and enter the 12-digit UPI Ref / UTR number
+                                  from your Paytm/GPay/PhonePe receipt (
+                                  <span className="font-mono font-semibold">
+                                    {utrDigits.length}/12
+                                  </span>{' '}
+                                  digits entered).
+                                </div>
+                              ) : !form.upiPaidConfirmed ? (
+                                <div
+                                  role="status"
+                                  className="mt-2.5 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-3 py-2.5 text-xs font-medium leading-relaxed text-[#92400E]"
+                                >
+                                  ℹ️ Step 2: Please tick the confirmation box
+                                  above to unlock your order button.
+                                </div>
+                              ) : (
+                                <div
+                                  role="status"
+                                  className="mt-2.5 rounded-xl border border-[#16A34A]/35 bg-[#F0FDF4] px-3 py-2.5 text-xs font-semibold leading-relaxed text-[#166534]"
+                                >
+                                  ✅ Payment details verified! You can now place
+                                  your order.
+                                </div>
+                              )}
                             </div>
                           </div>
                         )}
@@ -1143,7 +1225,19 @@ export function CheckoutDrawer({
             {/* Pinned Bottom Action Bar */}
             {!orderDispatched && entries.length > 0 && (
               <div className="border-t border-[#EADFD4] bg-white px-5 py-4">
-                {form.fulfillment === 'delivery' ? (
+                {isPaymentLocked ? (
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-[#D8C9BC] bg-[#F5EFE9] px-4 py-3 text-xs sm:text-sm font-semibold text-[#7A635A] cursor-not-allowed"
+                  >
+                    <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="text-center leading-snug">
+                      {lockedButtonLabel}
+                    </span>
+                  </button>
+                ) : form.fulfillment === 'delivery' ? (
                   <button
                     type="button"
                     disabled={isBookingShadowfax}
@@ -1152,7 +1246,7 @@ export function CheckoutDrawer({
                       isBookingShadowfax
                         ? 'bg-[#3E2723] text-[#FFFDF9] cursor-wait'
                         : isFormValid
-                          ? 'bg-[#D32F2F] text-white hover:bg-[#B71C1C] active:scale-[0.99] cursor-pointer'
+                          ? 'bg-[#D32F2F] text-white hover:bg-[#B71C1C] active:scale-[0.99] cursor-pointer shadow-sm'
                           : 'bg-[#3E2723] text-[#FFFDF9] hover:bg-[#2E1C19] cursor-pointer'
                     }`}
                   >
@@ -1167,7 +1261,7 @@ export function CheckoutDrawer({
                     ) : (
                       <>
                         <Bike className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Place Order · {formatINR(totals.grandTotal)}</span>
+                        <span>Place Order • {formatINR(totals.grandTotal)}</span>
                       </>
                     )}
                   </button>
@@ -1178,12 +1272,17 @@ export function CheckoutDrawer({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={handleValidWhatsAppClick}
-                      className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#15803D] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16A34A] focus-visible:ring-offset-2"
+                      className={`flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold text-white transition-colors active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+                        isUpiQrSelected
+                          ? 'bg-[#D32F2F] hover:bg-[#B71C1C] focus-visible:ring-[#D32F2F] shadow-sm'
+                          : 'bg-[#16A34A] hover:bg-[#15803D] focus-visible:ring-[#16A34A]'
+                      }`}
                     >
                       <MessageCircle className="h-4 w-4" aria-hidden="true" />
                       <span>
-                        Confirm &amp; Send Order Details on WhatsApp ·{' '}
-                        {formatINR(totals.grandTotal)}
+                        {isUpiQrSelected
+                          ? `Place Order • ${formatINR(totals.grandTotal)}`
+                          : `Confirm & Send Order Details on WhatsApp • ${formatINR(totals.grandTotal)}`}
                       </span>
                     </a>
                     <div className="mt-2.5 text-center">
@@ -1207,15 +1306,18 @@ export function CheckoutDrawer({
                   >
                     <MessageCircle className="h-4 w-4" aria-hidden="true" />
                     <span>
-                      Confirm &amp; Send Order Details on WhatsApp ·{' '}
-                      {formatINR(totals.grandTotal)}
+                      {isUpiQrSelected
+                        ? `Place Order • ${formatINR(totals.grandTotal)}`
+                        : `Confirm & Send Order Details on WhatsApp • ${formatINR(totals.grandTotal)}`}
                     </span>
                   </button>
                 )}
                 <p className="mt-2 text-center text-[11px] text-[#6D544C]">
-                  {form.fulfillment === 'delivery'
-                    ? 'Books an Express Shadowfax bike rider & generates your live Tracking ID'
-                    : `Opens WhatsApp with your itemized ₹ bill pre-filled for ${profile.name}`}
+                  {isPaymentLocked
+                    ? 'Enter your 12-digit UTR & tick payment confirmation above to unlock'
+                    : form.fulfillment === 'delivery'
+                      ? 'Books an Express Shadowfax bike rider & generates your live Tracking ID'
+                      : `Opens WhatsApp with your itemized ₹ bill pre-filled for ${profile.name}`}
                 </p>
               </div>
             )}

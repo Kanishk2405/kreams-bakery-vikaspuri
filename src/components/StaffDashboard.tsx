@@ -623,6 +623,26 @@ export function StaffDashboard({ onBackToStore }: StaffDashboardProps) {
                     </div>
                   </div>
 
+                  {/* Extra-Large Bold Green UTR Verification Banner at Top of Card */}
+                  {order.upiReference && (
+                    <div className="border-b-2 border-[#22C55E]/70 bg-[#14532D] px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <CheckCircle2
+                            className="h-6 w-6 text-[#4ADE80] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <p className="font-mono text-xl font-extrabold tracking-wide text-[#86EFAC] break-all">
+                            UTR: #{order.upiReference}
+                          </p>
+                        </div>
+                        <span className="rounded-md bg-[#22C55E] px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[#052E16] shrink-0">
+                          MATCH ON PAYTM
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Card Body */}
                   <div className="flex flex-1 flex-col p-4 sm:p-5 space-y-4">
                     {/* Fulfillment & Customer Block */}
@@ -734,33 +754,21 @@ export function StaffDashboard({ onBackToStore }: StaffDashboardProps) {
                           </div>
 
                           {item.cakeMessage && (
-                            <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2.5 py-1 text-xs font-bold text-[#FDE68A]">
-                              <span aria-hidden="true">🎂</span>
-                              <span>
-                                Cake Message: &ldquo;{item.cakeMessage}&rdquo;
-                              </span>
-                            </p>
+                            <div className="mt-2.5 rounded-xl border-2 border-[#FACC15] bg-[#FEF08A] px-3 py-2 text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#422006]">
+                              &gt;&gt;&gt; CAKE MESSAGE: &ldquo;
+                              {item.cakeMessage.toUpperCase()}&rdquo;
+                              &lt;&lt;&lt;
+                            </div>
                           )}
                         </div>
                       ))}
                     </div>
 
-                    {/* Customer Note / UPI UTR */}
-                    {(order.orderNote || order.upiReference) && (
-                      <div className="space-y-1 text-xs text-[#E5D7D0]">
-                        {order.orderNote && (
-                          <p>
-                            <span className="font-semibold text-[#FDE68A]">
-                              Note:
-                            </span>{' '}
-                            {order.orderNote}
-                          </p>
-                        )}
-                        {order.upiReference && (
-                          <p className="font-mono text-[11px] text-[#86EFAC]">
-                            UPI Ref / UTR: {order.upiReference}
-                          </p>
-                        )}
+                    {/* Prominent Yellow/Amber Extra Note Callout */}
+                    {order.orderNote && (
+                      <div className="rounded-xl border-2 border-[#F59E0B] bg-[#FEF3C7] px-3.5 py-2.5 text-xs sm:text-sm font-extrabold uppercase tracking-wide text-[#451A03]">
+                        &gt;&gt;&gt; EXTRA NOTE:{' '}
+                        {order.orderNote.toUpperCase()} &lt;&lt;&lt;
                       </div>
                     )}
 

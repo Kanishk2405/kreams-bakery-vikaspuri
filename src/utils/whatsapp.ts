@@ -124,13 +124,21 @@ export function formatWhatsAppOrderMessage(
     form.fulfillment
   );
 
+  const ICON_CAKE = '\uD83C\uDF82';
+  const ICON_CHECK = '\u2705';
+  const ICON_TRUCK = '\uD83D\uDE9A';
+  const DIVIDER = '================================';
+
   const itemLines = entries.flatMap((entry) => {
     const weightLabel = entry.selectedWeight ? ` (${entry.selectedWeight})` : '';
     const lineTotal = formatINR(entry.unitPriceInr * entry.quantity);
-    const primaryLine = `• ${entry.quantity} × ${entry.item.name}${weightLabel} — ${lineTotal}`;
+    const primaryLine = `- ${entry.quantity} x ${entry.item.name}${weightLabel} - ${lineTotal}`;
     const trimmedMessage = entry.cakeMessage?.trim();
     if (trimmedMessage) {
-      return [primaryLine, `   🎂 Cake Message: "${trimmedMessage}"`];
+      return [
+        primaryLine,
+        `  *>>> CAKE MESSAGE: "${trimmedMessage.toUpperCase()}" <<<*`,
+      ];
     }
     return [primaryLine];
   });
@@ -138,89 +146,100 @@ export function formatWhatsAppOrderMessage(
   const orderTypeLines =
     form.fulfillment === 'pickup'
       ? [
-          `🏪 *Order Type:* Counter Self-Pickup (Skip the Line)`,
-          `⏰ *Pickup Time:* ${form.pickupTime}`,
-          `📍 *Counter:* ${profile.address}`,
+          `*Order Type:* Counter Self-Pickup (Skip the Line)`,
+          `*Pickup Time:* ${form.pickupTime}`,
+          `*Counter:* ${profile.address}`,
         ]
       : [
-          `🛵 *Order Type:* Local Vikaspuri Delivery (Express Shadowfax Bike Delivery)`,
-          `📍 *Delivery Address:* ${form.deliveryAddress.trim()}`,
+          `${ICON_TRUCK} *Order Type:* Local Vikaspuri Delivery (Express Shadowfax Bike)`,
+          `*Delivery Address:* ${form.deliveryAddress.trim()}`,
         ];
 
+  const cleanUtr = form.upiReference.replace(/\D/g, '').trim();
   const hasUpiConfirmation =
-    form.upiPaidConfirmed || form.upiReference.trim().length > 0;
-
-  const paymentLabel =
-    form.paymentMethod === 'upi_qr'
-      ? hasUpiConfirmation
-        ? `Paytm / UPI QR — PAID ✅ (${profile.upiId})`
-        : `Paytm / UPI QR — Pending Verification (${profile.upiId})`
-      : 'Pay at Counter Pickup';
+    form.upiPaidConfirmed || cleanUtr.length === 12;
 
   const lines: string[] = [
-    `🎂 *New Order — ${profile.name}*`,
-    `🧾 Order Ref: #${orderRef}`,
+    `${ICON_CAKE} *NEW ORDER - ${profile.name.toUpperCase()}*`,
+    `*Order Ref:* #${orderRef}`,
     ``,
     ...orderTypeLines,
     ``,
-    `👤 *Customer:* ${form.customerName.trim()}`,
+    `*Customer:* ${form.customerName.trim()}`,
   ];
 
   if (form.customerPhone.trim()) {
-    lines.push(`📞 *Phone:* ${form.customerPhone.trim()}`);
+    lines.push(`*Phone:* ${form.customerPhone.trim()}`);
   }
 
   lines.push(``);
-  lines.push(`🛍️ *Order Items:*`);
+  lines.push(`*ORDER ITEMS:*`);
   lines.push(...itemLines);
+
+  if (form.orderNote.trim()) {
+    lines.push(``);
+    lines.push(
+      `*>>> EXTRA NOTE: ${form.orderNote.trim().toUpperCase()} <<<*`
+    );
+  }
+
   lines.push(``);
   lines.push(`Subtotal: ${formatINR(subtotal)}`);
   lines.push(
     form.fulfillment === 'delivery'
       ? `Express Shadowfax Delivery: ${formatINR(deliveryFee)}`
-      : `Counter Self-Pickup: Free (₹0)`
+      : `Counter Self-Pickup: Free (Rs. 0)`
   );
-  lines.push(`💰 *Total Bill: ${formatINR(grandTotal)}*`);
+  lines.push(`*TOTAL BILL: ${formatINR(grandTotal)}*`);
 
   if (totalSavings > 0) {
     lines.push(
-      `✨ _Direct Order Savings: ${formatINR(totalSavings)} off Zomato prices_`
+      `_Direct Order Savings: ${formatINR(totalSavings)} off Zomato prices_`
     );
   }
 
+  // Prominent, unmissable Payment & UTR Verification Block
   lines.push(``);
-  lines.push(`💳 *Payment:* ${paymentLabel}`);
-
-  if (form.paymentMethod === 'upi_qr' && form.upiReference.trim()) {
-    lines.push(`🔖 *UPI Ref / UTR:* ${form.upiReference.trim()}`);
+  lines.push(DIVIDER);
+  if (form.paymentMethod === 'upi_qr') {
+    lines.push(
+      hasUpiConfirmation
+        ? `${ICON_CHECK} *PAYMENT STATUS: UPI PAID (VERIFY)*`
+        : `*PAYMENT STATUS: UPI QR (PENDING VERIFICATION)*`
+    );
+    if (cleanUtr) {
+      lines.push(`*UTR / REF NO: #${cleanUtr}*`);
+      lines.push(`*(STAFF: MATCH THIS 12-DIGIT UTR ON PAYTM)*`);
+    }
+    lines.push(`*UPI ID:* ${profile.upiId}`);
+  } else {
+    lines.push(`*PAYMENT STATUS: PAY AT COUNTER PICKUP*`);
   }
-
-  if (form.orderNote.trim()) {
-    lines.push(`📝 *Note:* ${form.orderNote.trim()}`);
-  }
+  lines.push(DIVIDER);
 
   if (form.fulfillment === 'delivery') {
     const pickupPoint = `${profile.name}, ${profile.address.replace(/,\s*New Delhi$/i, '')}`;
     const paymentStatus =
       form.paymentMethod === 'upi_qr'
         ? hasUpiConfirmation
-          ? 'Prepaid — Paytm/UPI Paid ✅'
-          : 'Prepaid — Paytm/UPI QR (Verify)'
+          ? 'Prepaid - UPI Paid (Verify UTR)'
+          : 'Prepaid - UPI QR (Verify)'
         : 'Pay at Counter Pickup';
 
     lines.push(``);
-    lines.push(`━━━━━━━━━━━━━━━━━━━━`);
-    lines.push(`🛵 *SHADOWFAX DISPATCH DETAILS*`);
+    lines.push(DIVIDER);
+    lines.push(`${ICON_TRUCK} *SHADOWFAX DISPATCH DETAILS*`);
     if (shadowfaxTrackingId) {
-      lines.push(`• *Shadowfax Tracking ID:* #${shadowfaxTrackingId}`);
+      lines.push(`- *Shadowfax Tracking ID:* #${shadowfaxTrackingId}`);
     }
-    lines.push(`• *Pickup:* ${pickupPoint}`);
-    lines.push(`• *Drop Address:* ${form.deliveryAddress.trim()}`);
+    lines.push(`- *Pickup:* ${pickupPoint}`);
+    lines.push(`- *Drop Address:* ${form.deliveryAddress.trim()}`);
     lines.push(
-      `• *Customer Phone:* ${form.customerPhone.trim() || 'Same as WhatsApp sender'}`
+      `- *Customer Phone:* ${form.customerPhone.trim() || 'Same as WhatsApp sender'}`
     );
-    lines.push(`• *Order Value:* ${formatINR(grandTotal)} (${paymentStatus})`);
-    lines.push(`• *Book Shadowfax Rider:* ${SHADOWFAX_PORTAL_URL}`);
+    lines.push(`- *Order Value:* ${formatINR(grandTotal)} (${paymentStatus})`);
+    lines.push(`- *Book Shadowfax Rider:* ${SHADOWFAX_PORTAL_URL}`);
+    lines.push(DIVIDER);
   }
 
   return lines.join('\n');
